@@ -1,0 +1,20 @@
+#!/bin/busybox sh
+# The first program of the demo's machine, and all of its system beside Linux, busybox and check. `address`, `fill` and
+# `seconds` are words of the kernel's command line, which Linux hands to its first program.
+/bin/busybox --install -s /bin
+export PATH=/bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2> /dev/null
+echo 1 > /proc/sys/kernel/printk
+ip link set lo up
+ip link set eth0 up
+ip addr add "$address/24" dev eth0
+
+has=$(awk '/MemTotal/ {print int($2 / 1024)}' /proc/meminfo)
+echo "machine: up, Linux $(uname -r), $(nproc) processors, $has MiB of memory"
+check run "$fill" "$seconds" 7000 /data
+dmesg | grep -iE 'warn|bug:|oops|stall|lockup|nobody cared' | head -20
+sync
+echo "wide-try: done"
+while true; do sleep 1000; done

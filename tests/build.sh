@@ -1,0 +1,59 @@
+#!/bin/bash
+# build.sh: makes all that run.py needs, in .built/: virtax's monitor from this branch, the guest kernel of virtax 0.1.24,
+# and a disk with a small system for the machine. The first time takes some minutes, and nothing is installed.
+#
+# It needs Ubuntu 24.04 or the like on x86-64, Rust (https://rustup.rs), and
+#   sudo apt install build-essential busybox-static curl e2fsprogs iproute2 python3 xz-utils linux-headers-$(uname -r)
+set -euo pipefail
+cd "$(dirname "$0")"
+root=$(git rev-parse --show-toplevel)
+mkdir -p .built
+built=$PWD/.built
+
+for tool in cargo gcc make curl xz mkfs.ext4 busybox; do
+    command -v "$tool" > /dev/null || { echo "build.sh needs $tool, see the top of this file" >&2; exit 1; }
+done
+
+# virtax's monitor is built beside a kernel module of virtax's that is written in Zig, by the very version that ./setup
+# names. The module is not used here, but cargo builds it all the same.
+version=$(sed -n 's/^zig_version=//p' "$root/setup")
+sum=$(sed -n '/^x86_64)/,/;;/s/^ *zig_sha256=//p' "$root/setup")
+if [ "$(zig version 2> /dev/null || true)" != "$version" ]; then
+    if [ ! -x "$built/zig/zig" ]; then
+        echo "getting zig $version"
+        curl -fsSL -o "$built/zig.tar.xz" "https://ziglang.org/download/$version/zig-x86_64-linux-$version.tar.xz"
+        echo "$sum  $built/zig.tar.xz" | sha256sum --check --quiet
+        mkdir -p "$built/zig"
+        tar -xf "$built/zig.tar.xz" -C "$built/zig" --strip-components 1
+        rm "$built/zig.tar.xz"
+    fi
+    export PATH=$built/zig:$PATH
+fi
+
+echo "building virtax's monitor"
+(cd "$root" && cargo build --release --locked -p virtax-vmm)
+target=${CARGO_TARGET_DIR:-$root/target}
+install -m 755 "$target/release/virtax-vmm" "$target/release/wide-try" "$built/"
+
+if [ ! -f "$built/bzImage" ]; then
+    echo "getting the guest kernel of virtax 0.1.24"
+    from=https://storage.googleapis.com/virtax-releases/releases/0.1.24
+    guest=virtax-guest-x86_64.tar.gz
+    curl -fsSL -o "$built/$guest" "$from/$guest"
+    curl -fsSL "$from/SHA256SUMS" | grep " $guest\$" | (cd "$built" && sha256sum --check --quiet)
+    tar -xzf "$built/$guest" -C "$built" ./bzImage
+    rm "$built/$guest"
+fi
+
+echo "making the machine's disk"
+gcc -O2 -static -pthread -o "$built/check" check.c
+system=$(mktemp -d)
+trap 'rm -rf "$system"' EXIT
+mkdir -p "$system"/{bin,data,dev,etc,proc,sys,tmp}
+cp "$(command -v busybox)" "$system/bin/busybox"
+cp "$built/check" "$system/bin/check"
+install -m 755 init "$system/init"
+rm -f "$built/disk.img"
+truncate -s 200M "$built/disk.img"
+mkfs.ext4 -q -E root_owner=0:0 -d "$system" "$built/disk.img"
+echo "done: sudo ./run.py"
