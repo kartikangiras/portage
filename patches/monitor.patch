@@ -1,5 +1,52 @@
 virtax's machine monitor asks Portage where a machine's memory, processors and devices are.
 
+diff --git a/worker/vmm/src/assets/shown.rs b/worker/vmm/src/assets/shown.rs
+index 59e6f17fb..be04a2b0b 100644
+--- a/worker/vmm/src/assets/shown.rs
++++ b/worker/vmm/src/assets/shown.rs
+@@ -1,5 +1,5 @@
+ use std::fs::File;
+-use std::io::{self, Read};
++use std::io::{self, Read, Write};
+ use std::path::{Path, PathBuf};
+ use std::str::FromStr;
+ use std::sync::Arc;
+@@ -47,6 +47,35 @@ impl Mapping {
+     }
+ }
+ 
++/// How much of a mapping goes from one server to another at once.
++const PART: u64 = 1 << 20;
++
++impl Mapping {
++    /// Gives all of the mapping to `into`, as another server's part of a machine needs it.
++    pub fn send(&self, mut into: impl Write) -> io::Result<()> {
++        let mut part = vec![0; PART as usize];
++        for at in (0..self.bytes()).step_by(PART as usize) {
++            let part = &mut part[..PART.min(self.bytes() - at) as usize];
++            self.read_at(at, part)?;
++            into.write_all(part)?;
++        }
++        Ok(())
++    }
++
++    /// Takes `bytes` that another server gives with [`Mapping::send`], into memory of their own.
++    pub fn receive(mut from: impl Read, bytes: u64) -> io::Result<Self> {
++        let size = usize::try_from(bytes).map_err(io::Error::other)?;
++        let mapping = Self(MmapRegion::new(size).map_err(io::Error::other)?);
++        let mut part = vec![0; PART as usize];
++        for at in (0..bytes).step_by(PART as usize) {
++            let part = &mut part[..PART.min(bytes - at) as usize];
++            from.read_exact(part)?;
++            mapping.write_at(part, at)?;
++        }
++        Ok(mapping)
++    }
++}
++
+ impl Store for Mapping {
+     fn write_at(&self, bytes: &[u8], at: u64) -> io::Result<()> {
+         let at = usize::try_from(at).map_err(io::Error::other)?;
 diff --git a/worker/vmm/src/vm/pci.rs b/worker/vmm/src/vm/pci.rs
 index c04fe7756..148dc23ab 100644
 --- a/worker/vmm/src/vm/pci.rs
