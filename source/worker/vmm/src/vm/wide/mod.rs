@@ -9,4 +9,5 @@
 //!
 //! To the machine a crossing is an instruction that took long. Neither its kernel nor its programs know of it.
 
+pub mod hunger;
 pub mod pages;
