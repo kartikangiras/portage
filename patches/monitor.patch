@@ -1,5 +1,27 @@
 virtax's machine monitor asks Portage where a machine's memory, processors and devices are.
 
+diff --git a/worker/vmm/proto/virtax/vmm/vmm.proto b/worker/vmm/proto/virtax/vmm/vmm.proto
+index 4d44ea3c2..1a987ffee 100644
+--- a/worker/vmm/proto/virtax/vmm/vmm.proto
++++ b/worker/vmm/proto/virtax/vmm/vmm.proto
+@@ -177,6 +177,17 @@ message Fittings {
+   // arm64: the machine's interrupt controller; unset is gic-v3, as every
+   // arm64 machine had before. A vmm refuses one its host's KVM does not give.
+   virtax.vmm.saved.InterruptController interrupt_controller = 9;
++  // x86-64: the other server the machine lives on too, when it is larger than
++  // this one: the one that lends at this address and port, and how many bytes
++  // of the machine's memory each of the two holds. Unset, all of the machine
++  // is here. A machine on two servers has plain memory: `memory` is unset.
++  optional Wide wide = 10;
++}
++
++message Wide {
++  string at = 1;
++  uint64 home = 2;
++  uint64 away = 3;
+ }
+ 
+ message TakeRequest {
 diff --git a/worker/vmm/src/assets/shown.rs b/worker/vmm/src/assets/shown.rs
 index 59e6f17fb..be04a2b0b 100644
 --- a/worker/vmm/src/assets/shown.rs
@@ -47,6 +69,63 @@ index 59e6f17fb..be04a2b0b 100644
  impl Store for Mapping {
      fn write_at(&self, bytes: &[u8], at: u64) -> io::Result<()> {
          let at = usize::try_from(at).map_err(io::Error::other)?;
+diff --git a/worker/vmm/src/fitting.rs b/worker/vmm/src/fitting.rs
+index a7e2a60d4..7d2cc1664 100644
+--- a/worker/vmm/src/fitting.rs
++++ b/worker/vmm/src/fitting.rs
+@@ -84,6 +84,16 @@ pub struct Fittings {
+     pub assets: Option<Assets>,
+     /// arm64: the machine's interrupt controller, gic-v3 unless said.
+     pub interrupt_controller: InterruptController,
++    /// x86-64: the server the machine lives on too, if it lives on two.
++    pub wide: Option<Wide>,
++}
++
++/// The server that lends to a machine which lives on two, and what of the machine's memory each holds, in bytes.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct Wide {
++    pub at: std::net::SocketAddr,
++    pub home: u64,
++    pub away: u64,
+ }
+ 
+ pub use crate::proto::saved::InterruptController;
+@@ -115,6 +125,8 @@ pub enum Unreadable {
+     Seen(#[from] crate::assets::seen::NotAName),
+     #[error("a net carries packets of 68 to 65535 bytes, not {0}")]
+     Largest(u32),
++    #[error("the server that lends is named by its address and port, not by {0:?}")]
++    Lender(String),
+ }
+ 
+ impl TryFrom<proto::Fittings> for Fittings {
+@@ -176,6 +188,14 @@ impl TryFrom<proto::Fittings> for Fittings {
+                 })
+                 .transpose()?,
+             interrupt_controller,
++            wide: fittings
++                .wide
++                .map(|wide| {
++                    let at = wide.at.parse().map_err(|_| Unreadable::Lender(wide.at))?;
++                    let (home, away) = (wide.home, wide.away);
++                    Ok::<_, Unreadable>(Wide { at, home, away })
++                })
++                .transpose()?,
+         })
+     }
+ }
+diff --git a/worker/vmm/src/orders/tests.rs b/worker/vmm/src/orders/tests.rs
+index c982168d8..82a0790de 100644
+--- a/worker/vmm/src/orders/tests.rs
++++ b/worker/vmm/src/orders/tests.rs
+@@ -94,6 +94,7 @@ fn taking(from: &Path, saved: Option<proto::Saved>, seen: Option<proto::Seen>) -
+                 from: vec![from.display().to_string()],
+             }),
+             interrupt_controller: crate::proto::saved::InterruptController::GicV3.into(),
++            wide: None,
+         }),
+     }
+ }
 diff --git a/worker/vmm/src/vm/mod.rs b/worker/vmm/src/vm/mod.rs
 index 7d38cbee2..fd120dc6b 100644
 --- a/worker/vmm/src/vm/mod.rs
@@ -148,6 +227,18 @@ index 89f731fcb..593ff4524 100644
      pub fn type_in(&mut self, bytes: &[u8]) -> usize {
          match self.0.enqueue_raw_bytes(bytes) {
              Ok(taken) => taken,
+diff --git a/worker/vmm/src/vm/untouched_tests.rs b/worker/vmm/src/vm/untouched_tests.rs
+index 26043ff9d..be8b34577 100644
+--- a/worker/vmm/src/vm/untouched_tests.rs
++++ b/worker/vmm/src/vm/untouched_tests.rs
+@@ -133,6 +133,7 @@ async fn a_vmm_built_ahead_writes_nothing_into_the_machine_s_memory() {
+         files: [(boot, disk.display().to_string().into())].into(),
+         state: None,
+         seen: None,
++        wide: None,
+         assets: None,
+         interrupt_controller: fitting::InterruptController::GicV3,
+     };
 diff --git a/worker/vmm/src/vm/virtio/block.rs b/worker/vmm/src/vm/virtio/block.rs
 index 9286c8dd4..2ad6dfbaf 100644
 --- a/worker/vmm/src/vm/virtio/block.rs
@@ -570,3 +661,379 @@ index 0aa79a0ab..78099f0b5 100644
      fn save_more(&self, device: &mut crate::proto::saved::Device) {
          device.next_port = lock(&self.shared.connections).next_port();
      }
+diff --git a/worker/vmm/tests/across.rs b/worker/vmm/tests/across.rs
+index a990311d1..bae965d36 100644
+--- a/worker/vmm/tests/across.rs
++++ b/worker/vmm/tests/across.rs
+@@ -132,6 +132,7 @@ fn machine() -> Machine {
+ fn fittings(work: &Path, assets: &str, library: &str) -> Fittings {
+     Fittings {
+         interrupt_controller: fitting::InterruptController::GicV3,
++        wide: None,
+         boot: fitting::Boot::Kernel {
+             kernel: wanted("VIRTAX_TRY_KERNEL").into(),
+             command_line: format!(
+diff --git a/worker/vmm/tests/assets.rs b/worker/vmm/tests/assets.rs
+index 4d6219174..344bcd4d9 100644
+--- a/worker/vmm/tests/assets.rs
++++ b/worker/vmm/tests/assets.rs
+@@ -151,6 +151,7 @@ fn machine(memory: u64) -> Machine {
+ fn fittings(command_line: &str, disk: &Path, from: &Path) -> Fittings {
+     Fittings {
+         interrupt_controller: fitting::InterruptController::GicV3,
++        wide: None,
+         seen: None,
+         boot: fitting::Boot::Kernel {
+             kernel: wanted("VIRTAX_TRY_KERNEL").into(),
+diff --git a/worker/vmm/tests/balloon.rs b/worker/vmm/tests/balloon.rs
+index 1d2eb71ff..3b50c1624 100644
+--- a/worker/vmm/tests/balloon.rs
++++ b/worker/vmm/tests/balloon.rs
+@@ -149,6 +149,7 @@ async fn a_machine_gives_back_the_memory_it_frees() {
+     };
+     let fittings = Fittings {
+         interrupt_controller: fitting::InterruptController::GicV3,
++        wide: None,
+         seen: None,
+         boot: fitting::Boot::Kernel {
+             kernel: wanted("VIRTAX_TRY_KERNEL").into(),
+diff --git a/worker/vmm/tests/boot.rs b/worker/vmm/tests/boot.rs
+index 0287b4d8b..57ef52cf8 100644
+--- a/worker/vmm/tests/boot.rs
++++ b/worker/vmm/tests/boot.rs
+@@ -256,6 +256,7 @@ async fn boots_a_machine_and_follows_what_it_does() {
+                     file: root,
+                 }],
+                 state: None,
++                wide: None,
+             }),
+         })
+         .await
+diff --git a/worker/vmm/tests/call.rs b/worker/vmm/tests/call.rs
+index c5760c3c6..ee2743fac 100644
+--- a/worker/vmm/tests/call.rs
++++ b/worker/vmm/tests/call.rs
+@@ -132,6 +132,7 @@ async fn a_call_goes_to_the_machine_and_back() {
+                 file: root,
+             }],
+             state: None,
++            wide: None,
+         }),
+     })
+     .await
+diff --git a/worker/vmm/tests/carried_differing.rs b/worker/vmm/tests/carried_differing.rs
+index de4de24a3..d23b4b31b 100644
+--- a/worker/vmm/tests/carried_differing.rs
++++ b/worker/vmm/tests/carried_differing.rs
+@@ -158,6 +158,7 @@ impl Bench {
+         std::fs::write(&data, vec![7u8; 16 << 20]).expect("the data disk is written");
+         let fittings = Fittings {
+             interrupt_controller: fitting::InterruptController::GicV3,
++            wide: None,
+             seen: None,
+             boot: fitting::Boot::Kernel {
+                 kernel: wanted("VIRTAX_TRY_KERNEL").into(),
+diff --git a/worker/vmm/tests/carry.rs b/worker/vmm/tests/carry.rs
+index 8e2feb80a..f54e51bc5 100644
+--- a/worker/vmm/tests/carry.rs
++++ b/worker/vmm/tests/carry.rs
+@@ -304,6 +304,7 @@ async fn a_machine_saved_while_paused_carries_on_from_its_state() {
+     }
+     let fittings = Fittings {
+         interrupt_controller: fitting::InterruptController::GicV3,
++        wide: None,
+         seen: None,
+         boot: fitting::Boot::Kernel {
+             kernel: kernel.into(),
+diff --git a/worker/vmm/tests/carry_call.rs b/worker/vmm/tests/carry_call.rs
+index 9e45e90d6..ff444516e 100644
+--- a/worker/vmm/tests/carry_call.rs
++++ b/worker/vmm/tests/carry_call.rs
+@@ -122,6 +122,7 @@ async fn the_first_connection_after_carrying_on_is_answered_at_once() {
+     };
+     let fittings = Fittings {
+         interrupt_controller: fitting::InterruptController::GicV3,
++        wide: None,
+         seen: None,
+         boot: fitting::Boot::Kernel {
+             kernel: wanted("VIRTAX_TRY_KERNEL").into(),
+diff --git a/worker/vmm/tests/channels.rs b/worker/vmm/tests/channels.rs
+index d128e1c7f..b11805bef 100644
+--- a/worker/vmm/tests/channels.rs
++++ b/worker/vmm/tests/channels.rs
+@@ -50,6 +50,7 @@ fn its_fittings() -> Fittings {
+             file: "/nowhere/root".into(),
+         }],
+         state: None,
++        wide: None,
+     }
+ }
+ 
+diff --git a/worker/vmm/tests/comeback.rs b/worker/vmm/tests/comeback.rs
+index 938c0c4d7..431fa7096 100644
+--- a/worker/vmm/tests/comeback.rs
++++ b/worker/vmm/tests/comeback.rs
+@@ -174,6 +174,7 @@ impl Try {
+         };
+         let fittings = Fittings {
+             interrupt_controller: fitting::InterruptController::GicV3,
++            wide: None,
+             boot: fitting::Boot::Kernel {
+                 kernel: wanted("VIRTAX_TRY_KERNEL").into(),
+                 command_line: "console=ttyS0 root=/dev/vda rw init=/init panic=-1".into(),
+diff --git a/worker/vmm/tests/end.rs b/worker/vmm/tests/end.rs
+index d8b0717f0..d517ccc4c 100644
+--- a/worker/vmm/tests/end.rs
++++ b/worker/vmm/tests/end.rs
+@@ -280,6 +280,7 @@ async fn powers_off(never: bool) {
+             assets: None,
+             files: Vec::new(),
+             state: None,
++            wide: None,
+         }),
+     })
+     .await
+diff --git a/worker/vmm/tests/ended.rs b/worker/vmm/tests/ended.rs
+index a927c1c58..cf4d4181a 100644
+--- a/worker/vmm/tests/ended.rs
++++ b/worker/vmm/tests/ended.rs
+@@ -118,6 +118,7 @@ async fn a_command_that_exits_3_is_told_and_its_machine_goes_off_once_the_end_is
+                 file: wanted("VIRTAX_TRY_BOOT"),
+             }],
+             state: None,
++            wide: None,
+         }),
+     })
+     .await
+diff --git a/worker/vmm/tests/firmware.rs b/worker/vmm/tests/firmware.rs
+index d93eeee28..d9d97cccc 100644
+--- a/worker/vmm/tests/firmware.rs
++++ b/worker/vmm/tests/firmware.rs
+@@ -200,6 +200,7 @@ async fn a_machine_boots_by_firmware_and_carries_on_from_its_state() {
+     }
+     let fittings = Fittings {
+         interrupt_controller: fitting::InterruptController::GicV3,
++        wide: None,
+         seen: None,
+         boot: fitting::Boot::Firmware {
+             firmware: HostFile::from(wanted("VIRTAX_TRY_FIRMWARE")),
+diff --git a/worker/vmm/tests/forwards.rs b/worker/vmm/tests/forwards.rs
+index 81c7c5072..09827b2cc 100644
+--- a/worker/vmm/tests/forwards.rs
++++ b/worker/vmm/tests/forwards.rs
+@@ -267,6 +267,7 @@ async fn machine() -> (Running, VmmClient<Channel>) {
+                     file: wanted("VIRTAX_TRY_BOOT"),
+                 }],
+                 state: None,
++                wide: None,
+             }),
+         })
+         .await
+diff --git a/worker/vmm/tests/frozen.rs b/worker/vmm/tests/frozen.rs
+index 79e100015..dfed58679 100644
+--- a/worker/vmm/tests/frozen.rs
++++ b/worker/vmm/tests/frozen.rs
+@@ -246,6 +246,7 @@ fn take(
+                 file: disk.to_str().expect("a path in UTF-8").to_owned(),
+             }],
+             state,
++            wide: None,
+         }),
+     }
+ }
+diff --git a/worker/vmm/tests/gic_v2.rs b/worker/vmm/tests/gic_v2.rs
+index b45b1c030..fb03e3e2a 100644
+--- a/worker/vmm/tests/gic_v2.rs
++++ b/worker/vmm/tests/gic_v2.rs
+@@ -331,6 +331,7 @@ async fn a_machine_with_a_gic_v2_boots_carries_on_and_resizes() {
+         files: Default::default(),
+         state: None,
+         assets: None,
++        wide: None,
+     };
+     let module = optional("VIRTAX_TRY_MODULE").map(|_| {
+         let control = virtax_host_module::Control::open().expect("the host module is loaded");
+diff --git a/worker/vmm/tests/inside.rs b/worker/vmm/tests/inside.rs
+index 2b9348703..3d363b4b1 100644
+--- a/worker/vmm/tests/inside.rs
++++ b/worker/vmm/tests/inside.rs
+@@ -312,6 +312,7 @@ async fn reaches_inside_a_machine_through_its_vmm() {
+                 },
+             ],
+             state: None,
++            wide: None,
+         }),
+     })
+     .await
+diff --git a/worker/vmm/tests/perf_vmm.rs b/worker/vmm/tests/perf_vmm.rs
+index 65a1ca06a..2c2af4a93 100644
+--- a/worker/vmm/tests/perf_vmm.rs
++++ b/worker/vmm/tests/perf_vmm.rs
+@@ -148,6 +148,7 @@ async fn perf_vmm() {
+     std::fs::write(&data, vec![7u8; 64 << 20]).expect("the data disk");
+     let fittings = Fittings {
+         interrupt_controller: fitting::InterruptController::GicV3,
++        wide: None,
+         seen: None,
+         boot: fitting::Boot::Kernel {
+             kernel: wanted("VIRTAX_TRY_KERNEL").into(),
+diff --git a/worker/vmm/tests/plugged_inside.rs b/worker/vmm/tests/plugged_inside.rs
+index 45f6e6b79..1d9374dd0 100644
+--- a/worker/vmm/tests/plugged_inside.rs
++++ b/worker/vmm/tests/plugged_inside.rs
+@@ -68,6 +68,7 @@ fn machine(cpus: u32, plugged: bool) -> Machine {
+ fn fittings(disk: &Path, late: &Path) -> Fittings {
+     Fittings {
+         interrupt_controller: fitting::InterruptController::GicV3,
++        wide: None,
+         seen: None,
+         boot: fitting::Boot::Kernel {
+             kernel: wanted("VIRTAX_TRY_KERNEL").into(),
+diff --git a/worker/vmm/tests/plugged_net.rs b/worker/vmm/tests/plugged_net.rs
+index c98ecc3d9..f52ab0823 100644
+--- a/worker/vmm/tests/plugged_net.rs
++++ b/worker/vmm/tests/plugged_net.rs
+@@ -59,6 +59,7 @@ fn machine() -> Machine {
+ fn fittings(disk: &Path) -> Fittings {
+     Fittings {
+         interrupt_controller: fitting::InterruptController::GicV3,
++        wide: None,
+         seen: None,
+         boot: fitting::Boot::Kernel {
+             kernel: wanted("VIRTAX_TRY_KERNEL").into(),
+diff --git a/worker/vmm/tests/power.rs b/worker/vmm/tests/power.rs
+index 721258d28..586dda290 100644
+--- a/worker/vmm/tests/power.rs
++++ b/worker/vmm/tests/power.rs
+@@ -104,6 +104,7 @@ async fn a_machine_by_firmware_stopped_gently_powers_itself_off_and_its_vmm_then
+                 file: wanted("VIRTAX_TRY_DISK"),
+             }],
+             state: None,
++            wide: None,
+         }),
+     })
+     .await
+diff --git a/worker/vmm/tests/rejoin.rs b/worker/vmm/tests/rejoin.rs
+index fff7a5701..b68a86aab 100644
+--- a/worker/vmm/tests/rejoin.rs
++++ b/worker/vmm/tests/rejoin.rs
+@@ -431,6 +431,7 @@ impl Try {
+         };
+         let fittings = Fittings {
+             interrupt_controller: fitting::InterruptController::GicV3,
++            wide: None,
+             seen: None,
+             boot: fitting::Boot::Kernel {
+                 kernel: wanted("VIRTAX_TRY_KERNEL").into(),
+diff --git a/worker/vmm/tests/replug.rs b/worker/vmm/tests/replug.rs
+index abfa1719b..f64f4e7cd 100644
+--- a/worker/vmm/tests/replug.rs
++++ b/worker/vmm/tests/replug.rs
+@@ -180,6 +180,7 @@ async fn a_machine_booted_by_kernel_keeps_its_net_when_carried_on_and_nets_plug_
+     };
+     let fittings = Fittings {
+         interrupt_controller: fitting::InterruptController::GicV3,
++        wide: None,
+         seen: None,
+         boot: fitting::Boot::Kernel {
+             kernel: wanted("VIRTAX_TRY_KERNEL").into(),
+diff --git a/worker/vmm/tests/resize.rs b/worker/vmm/tests/resize.rs
+index b007017f8..fd5725eb3 100644
+--- a/worker/vmm/tests/resize.rs
++++ b/worker/vmm/tests/resize.rs
+@@ -270,6 +270,7 @@ async fn a_running_machine_grows_and_shrinks_and_carries_on_at_its_size() {
+     };
+     let fittings = Fittings {
+         interrupt_controller: fitting::InterruptController::GicV3,
++        wide: None,
+         seen: None,
+         boot: fitting::Boot::Kernel {
+             kernel: wanted("VIRTAX_TRY_KERNEL").into(),
+@@ -430,6 +431,7 @@ async fn a_shrink_its_guest_cannot_follow_takes_nothing_after_the_answer_nor_onc
+     };
+     let fittings = Fittings {
+         interrupt_controller: fitting::InterruptController::GicV3,
++        wide: None,
+         seen: None,
+         boot: fitting::Boot::Kernel {
+             kernel: wanted("VIRTAX_TRY_KERNEL").into(),
+@@ -608,6 +610,7 @@ async fn a_machine_carried_on_with_a_plugged_disk_still_grows() {
+         state: None,
+         assets: None,
+         interrupt_controller: fitting::InterruptController::GicV3,
++        wide: None,
+     };
+     let storage = Storage::new(
+         &directory.path().join("no-storage.sock"),
+diff --git a/worker/vmm/tests/resized_inside.rs b/worker/vmm/tests/resized_inside.rs
+index d40ef07d5..b756f41ec 100644
+--- a/worker/vmm/tests/resized_inside.rs
++++ b/worker/vmm/tests/resized_inside.rs
+@@ -59,6 +59,7 @@ fn machine(cpus: u32) -> Machine {
+ fn fittings(disk: &Path) -> Fittings {
+     Fittings {
+         interrupt_controller: fitting::InterruptController::GicV3,
++        wide: None,
+         seen: None,
+         boot: fitting::Boot::Kernel {
+             kernel: wanted("VIRTAX_TRY_KERNEL").into(),
+diff --git a/worker/vmm/tests/save_cost.rs b/worker/vmm/tests/save_cost.rs
+index 337c1bdf1..516d690ac 100644
+--- a/worker/vmm/tests/save_cost.rs
++++ b/worker/vmm/tests/save_cost.rs
+@@ -332,6 +332,7 @@ async fn what_holding_a_machine_still_and_taking_its_state_costs() {
+     };
+     let fittings = Fittings {
+         interrupt_controller: fitting::InterruptController::GicV3,
++        wide: None,
+         seen: None,
+         boot: fitting::Boot::Kernel {
+             kernel: wanted("VIRTAX_TRY_KERNEL").into(),
+diff --git a/worker/vmm/tests/saved_across.rs b/worker/vmm/tests/saved_across.rs
+index 71c79472c..6a58fe52b 100644
+--- a/worker/vmm/tests/saved_across.rs
++++ b/worker/vmm/tests/saved_across.rs
+@@ -143,6 +143,7 @@ fn request(memory: &str, root: &std::path::Path, state: Option<Vec<u8>>) -> Take
+                 file: root.display().to_string(),
+             }],
+             state: state.map(|bytes| Saved { bytes }),
++            wide: None,
+         }),
+     }
+ }
+diff --git a/worker/vmm/tests/throughput.rs b/worker/vmm/tests/throughput.rs
+index 99a5bf2ef..4bdcbd7ba 100644
+--- a/worker/vmm/tests/throughput.rs
++++ b/worker/vmm/tests/throughput.rs
+@@ -404,6 +404,7 @@ async fn moves_bytes_between_the_vmm_and_init() {
+                 file: boot,
+             }],
+             state: None,
++            wide: None,
+         }),
+     })
+     .await
+diff --git a/worker/vmm/tests/two_nets.rs b/worker/vmm/tests/two_nets.rs
+index 73371b32c..cf2610ce7 100644
+--- a/worker/vmm/tests/two_nets.rs
++++ b/worker/vmm/tests/two_nets.rs
+@@ -66,6 +66,7 @@ fn machine(nets: &[(&str, &str)]) -> Machine {
+ fn fittings(disk: &Path, taps: &[(&str, &str)]) -> Fittings {
+     Fittings {
+         interrupt_controller: fitting::InterruptController::GicV3,
++        wide: None,
+         seen: None,
+         boot: fitting::Boot::Kernel {
+             kernel: wanted("VIRTAX_TRY_KERNEL").into(),
+diff --git a/worker/vmm/tests/up.rs b/worker/vmm/tests/up.rs
+index 6ff241c2e..9a2638390 100644
+--- a/worker/vmm/tests/up.rs
++++ b/worker/vmm/tests/up.rs
+@@ -95,6 +95,7 @@ async fn brings_a_machine_up_and_follows_its_console() {
+                 file: wanted("VIRTAX_TRY_ROOT"),
+             }],
+             state: None,
++            wide: None,
+         }),
+     })
+     .await
