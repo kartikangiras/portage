@@ -1,0 +1,305 @@
+virtax's machine monitor asks Portage where a machine's memory, processors and devices are.
+
+diff --git a/worker/vmm/src/vm/pci.rs b/worker/vmm/src/vm/pci.rs
+index c04fe7756..148dc23ab 100644
+--- a/worker/vmm/src/vm/pci.rs
++++ b/worker/vmm/src/vm/pci.rs
+@@ -67,6 +67,22 @@ pub trait Function: Send {
+     fn repair(&mut self) {}
+     /// Tells the driver once of what the function's queues hold.
+     fn announce(&self) {}
++    /// Goes on as [`Function::thaw`] does, and tells the driver nothing: its processors were on another server.
++    fn again(&mut self) {
++        self.thaw();
++    }
++    /// Raises the interrupt of each queue whose driver has not seen all it holds: one raised as the machine's
++    /// processors left this server may not have reached them.
++    fn nudge(&self) {}
++    /// Whether the function was stopped before it did all its driver had asked of it. Its driver tells of whatever it
++    /// asks from now on.
++    fn waits(&self) -> bool {
++        false
++    }
++    /// What becomes readable once something comes in for the machine that the function, stopped, leaves waiting.
++    fn wakers(&self) -> std::io::Result<Vec<std::os::fd::OwnedFd>> {
++        Ok(Vec::new())
++    }
+ }
+ 
+ pub struct Config {
+@@ -509,6 +525,35 @@ impl Root {
+         self.functions().for_each(|function| function.thaw());
+     }
+ 
++    /// Sets every function going again as the machine's processors come back from another server.
++    pub fn again(&mut self) {
++        self.functions().for_each(|function| function.again());
++    }
++
++    /// Raises again what may have been lost of the functions' interrupts as the processors left.
++    pub fn nudge(&self) {
++        self.functions
++            .iter()
++            .flatten()
++            .for_each(|function| function.nudge());
++    }
++
++    /// What becomes readable once something comes in for the machine while its functions are stopped.
++    pub fn wakers(&self) -> std::io::Result<Vec<std::os::fd::OwnedFd>> {
++        let mut wakers = Vec::new();
++        for function in self.functions.iter().flatten() {
++            wakers.extend(function.wakers()?);
++        }
++        Ok(wakers)
++    }
++
++    /// Whether a function was stopped before it did all its driver had asked of it. Every driver tells of whatever it
++    /// asks from now on.
++    pub fn waits(&self) -> bool {
++        let functions = self.functions.iter().flatten();
++        functions.fold(false, |waits, function| function.waits() | waits)
++    }
++
+     pub fn save(&mut self) -> anyhow::Result<Vec<saved::Device>> {
+         self.save_timed(&mut Vec::new())
+     }
+diff --git a/worker/vmm/src/vm/serial.rs b/worker/vmm/src/vm/serial.rs
+index 89f731fcb..593ff4524 100644
+--- a/worker/vmm/src/vm/serial.rs
++++ b/worker/vmm/src/vm/serial.rs
+@@ -276,6 +276,20 @@ impl Port {
+         }
+     }
+ 
++    /// Whether the port raises no interrupt whatever is written to it: its driver polls it.
++    pub fn quiet(&self) -> bool {
++        self.0.state().interrupt_enable == 0
++    }
++
++    /// Raises again the interrupt the port has for its driver, if any: one raised as the machine's processors left
++    /// this server may not have reached them.
++    pub fn nudge(&self) {
++        const NONE: u8 = 1;
++        if self.0.state().interrupt_identification & NONE == 0 {
++            let _ = self.0.interrupt_evt().trigger();
++        }
++    }
++
+     pub fn type_in(&mut self, bytes: &[u8]) -> usize {
+         match self.0.enqueue_raw_bytes(bytes) {
+             Ok(taken) => taken,
+diff --git a/worker/vmm/src/vm/virtio/mod.rs b/worker/vmm/src/vm/virtio/mod.rs
+index 9ff0c27d9..153b0eac6 100644
+--- a/worker/vmm/src/vm/virtio/mod.rs
++++ b/worker/vmm/src/vm/virtio/mod.rs
+@@ -20,7 +20,7 @@ use std::sync::Arc;
+ use anyhow::Context;
+ use kvm_ioctls::{IoEventAddress, NoDatamatch};
+ use virtio_queue::{Queue, QueueT};
+-use vm_memory::{GuestAddress, GuestMemoryBackend, GuestMemoryMmap, GuestMemoryRegion};
++use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryMmap, GuestMemoryRegion};
+ use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
+ 
+ use super::bus::{read_le, write_le};
+@@ -209,6 +209,15 @@ pub trait Backend: Send {
+     fn adopt(&mut self, _saved: &[u8]) -> bool {
+         false
+     }
++    /// What becomes readable once something comes in for the machine that the device, stopped, leaves waiting.
++    fn wakers(&self) -> std::io::Result<Vec<std::os::fd::OwnedFd>> {
++        Ok(Vec::new())
++    }
++    /// Whether what the driver puts into `queue` asks something of the device, and does not only give it room for what
++    /// comes in.
++    fn asks(&self, _queue: usize) -> bool {
++        true
++    }
+     fn save_more(&self, _device: &mut saved::Device) {}
+     fn restore_more(&mut self, _device: &saved::Device) -> anyhow::Result<()> {
+         Ok(())
+@@ -814,13 +823,18 @@ impl Transport {
+     }
+ 
+     pub fn thaw(&mut self) {
++        self.go_on(true);
++    }
++
++    /// Starts a stopped device where it stood; a block's driver is told of it when `told`.
++    fn go_on(&mut self, told: bool) {
+         let Some(positions) = self.held.take() else {
+             return;
+         };
+         match self.start(Activated::AfterPause, &positions) {
+             Ok(()) => {
+                 self.lost = false;
+-                if self.label.kind == saved::Kind::Block {
++                if told && self.label.kind == saved::Kind::Block {
+                     self.announce();
+                 }
+             }
+@@ -927,6 +941,54 @@ impl Transport {
+         }
+     }
+ 
++    /// Raises the interrupt of each running queue that holds answers past those its driver said it had seen as it
++    /// last asked to be told: a driver that has seen all of them is told nothing.
++    fn raise_unseen(&self) {
++        let enabled = self.config.get16(self.msix_at + 2) & (1 << 15) != 0;
++        if !self.running() || !enabled {
++            return;
++        }
++        for setting in &self.settings {
++            if !setting.enabled || setting.vector == NO_VECTOR {
++                continue;
++            }
++            let read = |at: u64| self.memory.read_obj::<u16>(GuestAddress(at)).ok();
++            let answered = read(setting.used + 2);
++            let seen = match self.driver_features & RING_EVENT_IDX {
++                0 => None,
++                _ => read(setting.avail + 4 + 2 * u64::from(setting.size)),
++            };
++            if seen.is_none() || seen != answered {
++                self.msix.trigger(setting.vector);
++            }
++        }
++    }
++
++    /// Whether the device was stopped before it took all its driver had asked of it. The driver tells of whatever it
++    /// asks from now on: a device that was busy as it stopped had not asked to be told, and looks no more.
++    fn left_undone(&self) -> bool {
++        let Some(positions) = &self.held else {
++            return false;
++        };
++        let mut undone = false;
++        for (index, (setting, position)) in self.settings.iter().zip(positions).enumerate() {
++            if !setting.enabled || !self.backend.asks(index) {
++                continue;
++            }
++            let Ok(asked) = self.memory.read_obj::<u16>(GuestAddress(setting.avail + 2)) else {
++                continue;
++            };
++            // It tells of what it puts past the place it finds behind the used ring, or unless a flag of that says no.
++            let (at, word) = match self.driver_features & RING_EVENT_IDX {
++                0 => (setting.used, 0),
++                _ => (setting.used + 4 + 8 * u64::from(setting.size), asked),
++            };
++            let _ = self.memory.write_obj(word, GuestAddress(at));
++            undone |= position.is_some_and(|position| asked != position.next_avail);
++        }
++        undone
++    }
++
+     pub fn save(&mut self) -> anyhow::Result<saved::Device> {
+         self.quiesce()?;
+         let held = self.held.as_deref().unwrap_or_default();
+@@ -1229,6 +1291,22 @@ impl Function for Transport {
+         Self::thaw(self);
+     }
+ 
++    fn again(&mut self) {
++        self.go_on(false);
++    }
++
++    fn nudge(&self) {
++        self.raise_unseen();
++    }
++
++    fn waits(&self) -> bool {
++        self.left_undone()
++    }
++
++    fn wakers(&self) -> std::io::Result<Vec<std::os::fd::OwnedFd>> {
++        self.backend.wakers()
++    }
++
+     fn save(&mut self) -> anyhow::Result<saved::Device> {
+         Self::save(self)
+     }
+diff --git a/worker/vmm/src/vm/virtio/net.rs b/worker/vmm/src/vm/virtio/net.rs
+index 048a5e519..dc6b0d7e9 100644
+--- a/worker/vmm/src/vm/virtio/net.rs
++++ b/worker/vmm/src/vm/virtio/net.rs
+@@ -396,6 +396,19 @@ impl Backend for Net {
+         Ok(())
+     }
+ 
++    fn asks(&self, queue: usize) -> bool {
++        // Each pair's first queue takes packets in; the last queue of all is for commands.
++        !queue.is_multiple_of(2) || queue == 2 * usize::from(self.pairs())
++    }
++
++    fn wakers(&self) -> std::io::Result<Vec<std::os::fd::OwnedFd>> {
++        self.taps
++            .0
++            .iter()
++            .map(|tap| Ok(tap.try_clone()?.into()))
++            .collect()
++    }
++
+     fn save_more(&self, device: &mut saved::Device) {
+         device.pairs_used = u32::try_from(lock(&self.used).pairs()).unwrap_or(0);
+     }
+diff --git a/worker/vmm/src/vm/virtio/transport_tests.rs b/worker/vmm/src/vm/virtio/transport_tests.rs
+index 04680bd73..12039a809 100644
+--- a/worker/vmm/src/vm/virtio/transport_tests.rs
++++ b/worker/vmm/src/vm/virtio/transport_tests.rs
+@@ -1254,3 +1254,33 @@ fn a_block_started_in_vain_at_a_resume_asks_for_its_mend_again() {
+         "the backend back, the mend's turn starts it"
+     );
+ }
++
++/// A device that is busy looks at its queue by itself, and its driver, told
++/// so, tells it of nothing. Once such a device is stopped with the machine
++/// running on, on another server, its driver tells of whatever it asks.
++#[test]
++#[ignore = "needs /dev/kvm"]
++fn the_driver_of_a_device_stopped_while_busy_tells_of_whatever_it_asks_from_then_on() {
++    const NO_NOTIFY: u16 = 1;
++    let (flags, event) = (GuestAddress(0x3000), GuestAddress(0x3000 + 4 + 8 * 16));
++    let memory = memory();
++    let mut device = transport_in(&Arc::default(), memory.clone());
++    started(&mut device, 0x1000);
++    let asks = |count: u16| memory.write_obj(count, GuestAddress(0x2002)).unwrap();
++    memory.write_obj(NO_NOTIFY, flags).unwrap();
++    assert!(!device.left_undone(), "a device that runs leaves nothing");
++    assert_eq!(memory.read_obj::<u16>(flags).unwrap(), NO_NOTIFY);
++    device.quiesce().expect("stopped");
++    assert!(!device.left_undone(), "nothing was asked of it");
++    assert_eq!(memory.read_obj::<u16>(flags).unwrap(), 0);
++    asks(5);
++    assert!(device.left_undone(), "five requests were");
++    device.driver_features |= RING_EVENT_IDX;
++    memory.write_obj(3u16, event).unwrap();
++    assert!(device.left_undone());
++    assert_eq!(
++        memory.read_obj::<u16>(event).unwrap(),
++        5,
++        "its driver tells of the sixth"
++    );
++}
+diff --git a/worker/vmm/src/vm/virtio/vsock/mod.rs b/worker/vmm/src/vm/virtio/vsock/mod.rs
+index 0aa79a0ab..78099f0b5 100644
+--- a/worker/vmm/src/vm/virtio/vsock/mod.rs
++++ b/worker/vmm/src/vm/virtio/vsock/mod.rs
+@@ -161,6 +161,21 @@ impl Backend for Vsock {
+         Ok(positions)
+     }
+ 
++    fn asks(&self, queue: usize) -> bool {
++        const TX: usize = 1;
++        queue == TX
++    }
++
++    fn wakers(&self) -> io::Result<Vec<std::os::fd::OwnedFd>> {
++        // SAFETY: dup answers a new descriptor, owned here alone.
++        let wake = unsafe { libc::fcntl(self.shared.wake.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
++        if wake < 0 {
++            return Err(io::Error::last_os_error());
++        }
++        // SAFETY: the descriptor was just made, and nothing else owns it.
++        Ok(vec![unsafe { std::os::fd::FromRawFd::from_raw_fd(wake) }])
++    }
++
+     fn save_more(&self, device: &mut crate::proto::saved::Device) {
+         device.next_port = lock(&self.shared.connections).next_port();
+     }
