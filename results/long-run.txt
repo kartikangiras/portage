@@ -1,0 +1,19 @@
+== long: machine 6000 MiB, server 1 gives 3400, server 2 gives 3400, they have 4000 and 4000 MiB for it (0: no limit), 2 processors; 11:21:19
+rtt min/avg/max/mdev = 0.420/0.483/0.698/0.055 ms
+ask: 784 answers, 38608 KiB both ways, broken connections: 0, WRONG BYTES: 0; half came within 16.4 ms, 99 in 100 within 162.0 ms, the slowest took 211.2 ms
+wide-try ended with 0 at 11:28:30.953
+wide-try: the machine started after 101.844027ms
+the machine is up: Linux 6.18.66, 2 processors, 5785 MiB of memory, disk 171.3M, net 10.79.0.2
+check: the end after 423.45 s: memory 5400 MiB written, 675763 MiB checked in 114 rounds, all 5400 MiB of it read back at the end; scattered 253 MiB; disk 568 MiB, 16 MiB of it read back at the end; network 38608 KiB; WRONG BYTES: 0
+wide-try: the machine is done after 427.9 s
+MemoryPeak=2938159104
+CPUUsageNSec=171496487000
+{"s":86.0,"at":"home","crossings":322,"home_mib":3400,"away_mib":2332,"machine_mib":6000,"pages_on_both":20905,"sealed":1177,"brought":237185,"given":87638,"sent_kib":1062764,"called":107,"touched":3,"crossing_ms":17.47}
+{"s":172.1,"at":"home","crossings":538,"home_mib":3400,"away_mib":2332,"machine_mib":6000,"pages_on_both":17281,"sealed":410,"brought":1117496,"given":175472,"sent_kib":4982098,"called":200,"touched":6,"crossing_ms":19.35}
+{"s":258.2,"at":"home","crossings":752,"home_mib":3400,"away_mib":2332,"machine_mib":6000,"pages_on_both":24904,"sealed":409,"brought":2005662,"given":267887,"sent_kib":8561799,"called":298,"touched":6,"crossing_ms":19.24}
+{"s":344.3,"at":"away","crossings":951,"home_mib":3400,"away_mib":2332,"machine_mib":6000,"pages_on_both":16811,"sealed":408,"brought":2819715,"given":343166,"sent_kib":11997513,"called":383,"touched":7,"crossing_ms":19.14}
+{"s":427.8,"at":"home","crossings":1146,"home_mib":3400,"away_mib":2332,"machine_mib":6000,"pages_on_both":17123,"sealed":388,"brought":3621166,"given":431906,"sent_kib":15193294,"called":457,"touched":9,"crossing_ms":19.26}
+left server 1 for: Full 424  Page 149  
+left server 2 for: Full 1  Page 13  Device 110  Called 449  
+server 1: at most 3968 MiB used; killed for want of memory: 0; processor time 396.4 s
+the monitor is still there: yes

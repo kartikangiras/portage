@@ -1,0 +1,103 @@
+== c-flood: machine 1000 MiB, server 1 gives 600, server 2 gives 600, they have 0 and 0 MiB for it (0: no limit), 2 processors; 11:52:58
+rtt min/avg/max/mdev = 0.473/0.661/1.380/0.228 ms
+ask: 54099 answers, 2786081 KiB both ways, broken connections: 0, WRONG BYTES: 0; half came within 0.2 ms, 99 in 100 within 12.2 ms, the slowest took 286.4 ms
+wide-try ended with 0 at 11:53:44.654
+wide-try: the machine started after 108.583369ms
+the machine is up: Linux 6.18.66, 2 processors, 939 MiB of memory, disk 171.3M, net 10.79.0.2
+check: the end after 41.07 s: memory 700 MiB written, 3938 MiB checked in 4 rounds, all 700 MiB of it read back at the end; scattered 22 MiB; disk 64 MiB, 16 MiB of it read back at the end; network 2786081 KiB; WRONG BYTES: 0
+wide-try: the machine is done after 44.0 s
+left server 1 for: Full 1  Page 1242  
+left server 2 for: Page 13  Device 940  Called 290  
+server 1: at most 821 MiB used; killed for want of memory: 0; processor time 49.0 s
+the monitor is still there: yes
+
+== c-little: machine 1000 MiB, server 1 gives 250, server 2 gives 900, they have 0 and 0 MiB for it (0: no limit), 2 processors; 11:53:45
+rtt min/avg/max/mdev = 0.490/0.624/1.106/0.142 ms
+ask: 101 answers, 5452 KiB both ways, broken connections: 0, WRONG BYTES: 0; half came within 30.3 ms, 99 in 100 within 272.1 ms, the slowest took 358.6 ms
+wide-try ended with 0 at 11:54:32.133
+wide-try: the machine started after 96.237929ms
+the machine is up: Linux 6.18.66, 2 processors, 939 MiB of memory, disk 171.3M, net 10.79.0.2
+check: the end after 41.28 s: memory 700 MiB written, 51494 MiB checked in 70 rounds, all 700 MiB of it read back at the end; scattered 18 MiB; disk 48 MiB, 16 MiB of it read back at the end; network 5452 KiB; WRONG BYTES: 0
+wide-try: the machine is done after 43.9 s
+left server 1 for: Full 10  Page 172  
+left server 2 for: Full 2  Page 27  Device 36  Called 117  
+server 1: at most 525 MiB used; killed for want of memory: 0; processor time 22.2 s
+the monitor is still there: yes
+
+== c-four: machine 1000 MiB, server 1 gives 600, server 2 gives 600, they have 0 and 0 MiB for it (0: no limit), 4 processors; 11:54:33
+rtt min/avg/max/mdev = 0.486/0.735/1.842/0.340 ms
+ask: 105 answers, 5636 KiB both ways, broken connections: 0, WRONG BYTES: 0; half came within 14.5 ms, 99 in 100 within 285.7 ms, the slowest took 299.9 ms
+wide-try ended with 0 at 11:55:19.345
+wide-try: the machine started after 114.486412ms
+the machine is up: Linux 6.18.66, 4 processors, 938 MiB of memory, disk 171.3M, net 10.79.0.2
+check: the end after 40.91 s: memory 700 MiB written, 84952 MiB checked in 90 rounds, all 700 MiB of it read back at the end; scattered 52 MiB; disk 112 MiB, 16 MiB of it read back at the end; network 5636 KiB; WRONG BYTES: 0
+wide-try: the machine is done after 43.5 s
+left server 1 for: Full 40  Page 251  
+left server 2 for: Page 197  Device 24  Called 70  
+server 1: at most 906 MiB used; killed for want of memory: 0; processor time 59.3 s
+the monitor is still there: yes
+
+== c-pause: machine 1000 MiB, server 1 gives 600, server 2 gives 600, they have 0 and 0 MiB for it (0: no limit), 2 processors; 11:55:20
+rtt min/avg/max/mdev = 0.468/0.589/0.976/0.117 ms
+ask: 98 answers, 5382 KiB both ways, broken connections: 0, WRONG BYTES: 0; half came within 3.5 ms, 99 in 100 within 3005.6 ms, the slowest took 3005.6 ms
+wide-try ended with 0 at 11:56:06.601
+wide-try: the machine started after 111.76885ms
+the machine is up: Linux 6.18.66, 2 processors, 939 MiB of memory, disk 171.3M, net 10.79.0.2
+wide-try: paused after 1.295352ms: true
+wide-try: goes on: true
+check: the end after 41.00 s: memory 700 MiB written, 74301 MiB checked in 107 rounds, all 700 MiB of it read back at the end; scattered 19 MiB; disk 56 MiB, 16 MiB of it read back at the end; network 5382 KiB; WRONG BYTES: 0
+wide-try: the machine is done after 43.7 s
+left server 1 for: Full 52  Page 110  
+left server 2 for: Page 112  Device 7  Called 43  
+server 1: at most 858 MiB used; killed for want of memory: 0; processor time 43.9 s
+the monitor is still there: yes
+
+== c-again: machine 1000 MiB, server 1 gives 600, server 2 gives 600, they have 0 and 0 MiB for it (0: no limit), 2 processors; 11:56:07
+rtt min/avg/max/mdev = 0.418/0.883/2.848/0.560 ms
+ask: 111 answers, 5906 KiB both ways, broken connections: 0, WRONG BYTES: 0; half came within 6.3 ms, 99 in 100 within 138.4 ms, the slowest took 150.5 ms
+wide-try ended with 0 at 11:57:37.605
+wide-try: the machine started after 308.972148ms
+the machine is up: Linux 6.18.66, 2 processors, 939 MiB of memory, disk 171.3M, net 10.79.0.2
+check: the end after 40.83 s: memory 700 MiB written, 72245 MiB checked in 107 rounds, all 700 MiB of it read back at the end; scattered 22 MiB; disk 60 MiB, 16 MiB of it read back at the end; network 5906 KiB; WRONG BYTES: 0
+the machine restarts itself
+the machine is up: Linux 6.18.66, 2 processors, 939 MiB of memory, disk 171.3M, net 10.79.0.2
+check: the end after 40.69 s: memory 700 MiB written, 121603 MiB checked in 165 rounds, all 700 MiB of it read back at the end; scattered 21 MiB; disk 60 MiB, 16 MiB of it read back at the end; network 0 KiB; WRONG BYTES: 0
+wide-try: the machine is done after 87.6 s
+left server 1 for: Full 84  Page 316  
+left server 2 for: Page 348  Device 14  Called 38  
+server 1: at most 905 MiB used; killed for want of memory: 0; processor time 92.1 s
+the monitor is still there: yes
+
+== c-kill: machine 1000 MiB, server 1 gives 600, server 2 gives 600, they have 0 and 0 MiB for it (0: no limit), 2 processors; 11:57:38
+rtt min/avg/max/mdev = 0.425/0.567/1.490/0.243 ms
+the lending program is killed after 25 s
+wide-try ended with 1 at 11:59:04.266
+wide-try: the machine started after 100.890009ms
+the machine is up: Linux 6.18.66, 2 processors, 939 MiB of memory, disk 171.3M, net 10.79.0.2
+wide-try: the machine is not done in time after 50.1 s
+wide-try: the vmm has nothing to stop: the machine cannot do this in the phase it is in
+2026-12-28T11:58:08.340618Z ERROR virtax_vmm::vm::wide: a machine on two servers cannot go on error="the other server is gone: failed to fill whole buffer"
+2026-12-28T11:58:08.700844Z ERROR virtax_vmm::orders: the machine crashed machine=wide-try reason=the machine lives on two servers, and they lost each other: the other server is gone: failed to fill whole buffer
+left server 1 for: Page 224  
+left server 2 for: Page 175  Device 4  Called 45  
+server 1: at most 790 MiB used; killed for want of memory: 0; processor time 29.2 s
+the monitor is still there: yes
+
+== c-cut: machine 1000 MiB, server 1 gives 600, server 2 gives 600, they have 0 and 0 MiB for it (0: no limit), 2 processors; 11:59:05
+rtt min/avg/max/mdev = 0.436/0.577/1.372/0.196 ms
+nothing goes between the two any more after 25 s: 11:59:35.220
+ask: the connection broke after 78 answers
+ask: 78 answers, 3912 KiB both ways, broken connections: 1, WRONG BYTES: 0; half came within 5.9 ms, 99 in 100 within 86.4 ms, the slowest took 86.4 ms
+wide-try ended with 1 at 12:00:35.994
+wide-try: the machine started after 128.152885ms
+the machine is up: Linux 6.18.66, 2 processors, 939 MiB of memory, disk 171.3M, net 10.79.0.2
+wide-try: the machine is not done in time after 60.1 s
+wide-try: the vmm has nothing to stop: the machine cannot do this in the phase it is in
+2026-12-28T11:59:44.716733Z ERROR virtax_vmm::vm::wide: a machine on two servers cannot go on error="the machine's home is gone: Connection timed out (os error 110)"
+2026-12-28T11:59:43.800727Z ERROR virtax_vmm::vm::wide: a machine on two servers cannot go on error="the other server is gone: Connection timed out (os error 110)"
+2026-12-28T11:59:44.133033Z ERROR virtax_vmm::orders: the machine crashed machine=wide-try reason=the machine lives on two servers, and they lost each other: the other server is gone: Connection timed out (os error 110)
+left server 1 for: Page 193  
+left server 2 for: Page 148  Device 8  Called 37  
+server 1: at most 857 MiB used; killed for want of memory: 0; processor time 30.4 s
+the monitor is still there: yes
+

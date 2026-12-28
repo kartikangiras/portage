@@ -1,0 +1,16 @@
+== alone: machine 6000 MiB, servers have 4000 and 0 MiB (0: no limit), 2 processors, unchanged virtax on server 1 alone
+rtt min/avg/max/mdev = 0.042/0.048/0.059/0.003 ms
+ask: the connection broke after 99 answers
+ask: 99 answers, 5382 KiB both ways, broken connections: 1, WRONG BYTES: 0; half came within 1.2 ms, 99 in 100 within 7.2 ms, the slowest took 7.2 ms
+wide-try ended with 1
+wide-try: the machine started after 19.143656ms
+the machine is up: Linux 6.18.66, 2 processors, 5785 MiB of memory, disk 171.3M, net 10.77.0.2
+wide-try: the machine's console closed after 35.2 s
+wide-try: the vmm has nothing to stop: Connection refused (os error 111)
+check:  10.01 s: 1191 MiB of memory filled, 0 MiB checked, 7 MiB of scattered pages, 20 MiB of disk, 1315 KiB of network; wrong bytes: 0
+check:  10.01 s: 1191 MiB of memory filled, 0 MiB checked, 7 MiB of scattered pages, 20 MiB of disk, 1315 KiB of network; wrong bytes: 0
+check:  20.02 s: 2408 MiB of memory filled, 0 MiB checked, 14 MiB of scattered pages, 40 MiB of disk, 3036 KiB of network; wrong bytes: 0
+check:  30.03 s: 3614 MiB of memory filled, 0 MiB checked, 22 MiB of scattered pages, 56 MiB of disk, 5362 KiB of network; wrong bytes: 0
+server 1: at most 4000 MiB used; killed for want of memory: 1; processor time 67.5 s
+server 2: at most 0 MiB used; killed for want of memory: 0; processor time 0.0 s
+the monitor is still there: no

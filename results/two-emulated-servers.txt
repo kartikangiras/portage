@@ -1,0 +1,15 @@
+storage-try: root.ext4 is attached, 209715200 bytes
+the machine is up: Linux 6.18.66, 2 processors, 270 MiB of memory, disk 171.3M, net 10.77.0.2
+wide-try: the machine started after 6.722505324s
+the machine is up: Linux 6.18.66, 2 processors, 270 MiB of memory, disk 171.3M, net 10.77.0.2
+check: the end after 340.94 s: memory 170 MiB written, 199 MiB checked in 1 rounds, all 170 MiB of it read back at the end; scattered 46 MiB; disk 48 MiB, 16 MiB of it read back at the end; network 21266 KiB; WRONG BYTES: 0
+assets: at the end read whole 35 times, wrong 0 times
+wide-try: done
+wide-try: the machine is done after 402.6 s
+storage-try: root.ext4 is attached, 209715200 bytes
+storage-try: root.ext4 is let go: Ok(())
+{"s":396.2,"at":"home","crossings":322,"home_mib":130,"away_mib":164,"machine_mib":320,"pages_on_both":2844,"sealed":275,"brought":119431,"given":6873,"sent_kib":395306,"called":118,"touched":7,"crossing_ms":154.23}
+away for: Full 11  Page 150  ; slow pages: 0
+server 2: tsc: Detected 2099.999 MHz processor;tsc: Detected 2131.500 MHz TSC;hpet0: 3 comparators, 64-bit 100.000000 MHz counter;
+server 2: 436 MiB in all, 230 of them lent
+home for: Device 41  Called 115  Page 5  ; slow pages: 0

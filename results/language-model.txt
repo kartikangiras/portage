@@ -1,0 +1,85 @@
+== one-4: machine 3000 MiB, servers have 0 and 0 MiB (0: no limit), 1 processors, unchanged virtax on server 1 alone
+llm: the model is in memory after 2.27 s; MemFree: 483 MiB Cached: 2383 MiB 
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 6.37 ± 0.36 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 6.25 ± 0.33 |
+server 1: at most 2732 MiB used; killed for want of memory: 0; processor time 93.4 s
+server 2: at most 0 MiB used; killed for want of memory: 0; processor time 0.0 s
+== one-5: machine 3000 MiB, servers have 0 and 0 MiB (0: no limit), 1 processors, unchanged virtax on server 1 alone
+llm: the model is in memory after 2.17 s; MemFree: 483 MiB Cached: 2383 MiB 
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 6.45 ± 0.20 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 7.02 ± 0.05 |
+server 1: at most 2722 MiB used; killed for want of memory: 0; processor time 89.6 s
+server 2: at most 0 MiB used; killed for want of memory: 0; processor time 0.0 s
+== one-6: machine 3000 MiB, servers have 0 and 0 MiB (0: no limit), 1 processors, unchanged virtax on server 1 alone
+llm: the model is in memory after 2.25 s; MemFree: 489 MiB Cached: 2383 MiB 
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 5.98 ± 0.14 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 5.99 ± 0.06 |
+server 1: at most 2720 MiB used; killed for want of memory: 0; processor time 97.8 s
+server 2: at most 0 MiB used; killed for want of memory: 0; processor time 0.0 s
+== two-4: machine 3000 MiB, server 1 gives 1500, server 2 gives 1500, they have 2000 and 2000 MiB for it (0: no limit), 1 processors; 11:30:09
+llm: the model is in memory after 10.47 s; MemFree: 483 MiB Cached: 2383 MiB 
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 4.85 ± 0.46 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 5.07 ± 0.37 |
+server 1: at most 1842 MiB used; killed for want of memory: 0; processor time 75.6 s
+== two-5: machine 3000 MiB, server 1 gives 1500, server 2 gives 1500, they have 2000 and 2000 MiB for it (0: no limit), 1 processors; 11:35:57
+llm: the model is in memory after 8.71 s; MemFree: 483 MiB Cached: 2383 MiB 
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 5.38 ± 0.59 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 5.39 ± 0.44 |
+server 1: at most 1752 MiB used; killed for want of memory: 0; processor time 70.3 s
+== two-6: machine 3000 MiB, server 1 gives 1500, server 2 gives 1500, they have 2000 and 2000 MiB for it (0: no limit), 1 processors; 11:41:47
+llm: the model is in memory after 9.76 s; MemFree: 488 MiB Cached: 2383 MiB 
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 5.35 ± 0.21 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 5.39 ± 0.33 |
+server 1: at most 1865 MiB used; killed for want of memory: 0; processor time 74.2 s
+== one2-1: machine 3000 MiB, servers have 0 and 0 MiB (0: no limit), 2 processors, unchanged virtax on server 1 alone
+llm: the model is in memory after 2.23 s; MemFree: 485 MiB Cached: 2383 MiB 
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 2 | mmap | 0 | tg64 | 11.00 ± 0.19 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 2 | mmap | 0 | tg64 | 10.75 ± 0.14 |
+server 1: at most 2729 MiB used; killed for want of memory: 0; processor time 107.1 s
+server 2: at most 0 MiB used; killed for want of memory: 0; processor time 0.0 s
+== one2-2: machine 3000 MiB, servers have 0 and 0 MiB (0: no limit), 2 processors, unchanged virtax on server 1 alone
+llm: the model is in memory after 2.17 s; MemFree: 482 MiB Cached: 2383 MiB 
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 2 | mmap | 0 | tg64 | 10.83 ± 0.22 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 2 | mmap | 0 | tg64 | 10.90 ± 0.06 |
+server 1: at most 2732 MiB used; killed for want of memory: 0; processor time 106.9 s
+server 2: at most 0 MiB used; killed for want of memory: 0; processor time 0.0 s
+== two2-1: machine 3000 MiB, server 1 gives 1500, server 2 gives 1500, they have 2000 and 2000 MiB for it (0: no limit), 2 processors; 11:47:08
+llm: the model is in memory after 9.37 s; MemFree: 483 MiB Cached: 2383 MiB 
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 2 | mmap | 0 | tg64 | 6.83 ± 0.96 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 2 | mmap | 0 | tg64 | 7.20 ± 0.57 |
+server 1: at most 1794 MiB used; killed for want of memory: 0; processor time 99.7 s
+== two2-2: machine 3000 MiB, server 1 gives 1500, server 2 gives 1500, they have 2000 and 2000 MiB for it (0: no limit), 2 processors; 11:49:43
+llm: the model is in memory after 10.84 s; MemFree: 474 MiB Cached: 2383 MiB 
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 2 | mmap | 0 | tg64 | 6.77 ± 1.26 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 2 | mmap | 0 | tg64 | 7.49 ± 0.69 |
+server 1: at most 1919 MiB used; killed for want of memory: 0; processor time 99.3 s
+== o4-1: machine 3000 MiB, servers have 0 and 0 MiB (0: no limit), 4 processors, unchanged virtax on server 1 alone
+llm: the model is in memory after 2.27 s; MemFree: 473 MiB Cached: 2383 MiB 
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 4 | mmap | 0 | tg32 | 18.63 ± 5.06 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 4 | mmap | 0 | tg32 | 22.03 ± 1.00 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 4 | mmap | 0 | tg32 | 21.11 ± 0.99 |
+server 1: at most 2735 MiB used; killed for want of memory: 0; processor time 107.5 s
+server 2: at most 0 MiB used; killed for want of memory: 0; processor time 0.0 s
+== f4-1: machine 3000 MiB, home 1500, lent 1500, servers have 0 and 0 MiB (0: no limit), 4 processors
+llm: the model is in memory after 7.07 s; MemFree: 466 MiB Cached: 2383 MiB 
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 4 | mmap | 0 | tg32 | 10.17 ± 1.08 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 4 | mmap | 0 | tg32 | 10.26 ± 0.41 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 4 | mmap | 0 | tg32 | 10.29 ± 1.75 |
+server 1: at most 1989 MiB used; killed for want of memory: 0; processor time 127.2 s
+server 2: at most 1559 MiB used; killed for want of memory: 0; processor time 90.8 s
+== f4-2: machine 3000 MiB, home 1500, lent 1500, servers have 0 and 0 MiB (0: no limit), 4 processors
+llm: the model is in memory after 7.31 s; MemFree: 478 MiB Cached: 2383 MiB 
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 4 | mmap | 0 | tg32 | 13.14 ± 3.34 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 4 | mmap | 0 | tg32 | 13.80 ± 1.15 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 4 | mmap | 0 | tg32 | 14.22 ± 1.64 |
+server 1: at most 1954 MiB used; killed for want of memory: 0; processor time 111.4 s
+server 2: at most 1595 MiB used; killed for want of memory: 0; processor time 78.1 s
+== one-small: machine 1800 MiB, servers have 2000 and 0 MiB (0: no limit), 1 processors, unchanged virtax on server 1 alone
+llm: the model is in memory after 1.81 s; MemFree: 17 MiB Cached: 1680 MiB 
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg16 | 0.87 ± 0.01 |
+server 1: at most 1862 MiB used; killed for want of memory: 0; processor time 97.1 s
+server 2: at most 0 MiB used; killed for want of memory: 0; processor time 0.0 s
+== one-over: machine 3000 MiB, servers have 2000 and 0 MiB (0: no limit), 1 processors, unchanged virtax on server 1 alone
+wide-try: the machine's console closed after 5.1 s
+server 1: at most 2000 MiB used; killed for want of memory: 1; processor time 6.3 s
+server 2: at most 0 MiB used; killed for want of memory: 0; processor time 0.0 s
