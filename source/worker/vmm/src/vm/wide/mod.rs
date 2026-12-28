@@ -13,5 +13,6 @@ pub mod carried;
 pub mod hunger;
 pub mod link;
 pub mod pages;
+pub mod served;
 
 pub use super::bus::lock;
