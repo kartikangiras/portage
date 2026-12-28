@@ -88,6 +88,213 @@ index 89f731fcb..593ff4524 100644
      pub fn type_in(&mut self, bytes: &[u8]) -> usize {
          match self.0.enqueue_raw_bytes(bytes) {
              Ok(taken) => taken,
+diff --git a/worker/vmm/src/vm/virtio/block.rs b/worker/vmm/src/vm/virtio/block.rs
+index 9286c8dd4..2ad6dfbaf 100644
+--- a/worker/vmm/src/vm/virtio/block.rs
++++ b/worker/vmm/src/vm/virtio/block.rs
+@@ -5,7 +5,7 @@ use std::thread::JoinHandle;
+ 
+ use virtax_machine::BlockName;
+ use virtio_queue::{Queue, QueueT};
+-use vm_memory::{Address, Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
++use vm_memory::{Address, Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryMmap, VolatileSlice};
+ 
+ use super::ring::{self, Stop};
+ use super::{
+@@ -13,7 +13,7 @@ use super::{
+     RING_INDIRECT_DESC, VERSION_1,
+ };
+ 
+-const SECTOR: u64 = 512;
++pub const SECTOR: u64 = 512;
+ const QUEUE_SIZE: u16 = 256;
+ const SEG_MAX: u64 = 1 << 2;
+ const BLK_SIZE: u64 = 1 << 6;
+@@ -51,6 +51,46 @@ enum Status {
+     Unsupported = 2,
+ }
+ 
++/// What keeps a block's bytes, as one of the block's queues asks it.
++pub trait Store: Send + Sync {
++    fn size(&self) -> std::io::Result<u64>;
++    /// Reads into the machine's memory from `at` bytes on, and says how much: no less than one byte unless `at` lies
++    /// at the end.
++    fn read(&self, at: u64, into: &VolatileSlice<'_>) -> std::io::Result<usize>;
++    /// Writes from the machine's memory at `at` bytes on, and says how much.
++    fn write(&self, at: u64, from: &VolatileSlice<'_>) -> std::io::Result<usize>;
++    /// Returns once all that was written lasts.
++    fn flush(&self) -> std::io::Result<()>;
++    /// Whether the queue is let go: whoever waits for the store on its behalf then waits no longer.
++    fn let_go(&self, _gone: bool) {}
++}
++
++impl Store for File {
++    fn size(&self) -> std::io::Result<u64> {
++        Ok(self.metadata()?.len())
++    }
++
++    fn read(&self, at: u64, into: &VolatileSlice<'_>) -> std::io::Result<usize> {
++        let at = libc::off_t::try_from(at).map_err(std::io::Error::other)?;
++        let pointer = into.ptr_guard_mut().as_ptr();
++        // SAFETY: the pointer and the length are of the machine's memory, which stays mapped while the slice lives.
++        let read = unsafe { libc::pread(self.as_raw_fd(), pointer.cast(), into.len(), at) };
++        usize::try_from(read).map_err(|_| std::io::Error::last_os_error())
++    }
++
++    fn write(&self, at: u64, from: &VolatileSlice<'_>) -> std::io::Result<usize> {
++        let at = libc::off_t::try_from(at).map_err(std::io::Error::other)?;
++        let pointer = from.ptr_guard().as_ptr();
++        // SAFETY: as above.
++        let written = unsafe { libc::pwrite(self.as_raw_fd(), pointer.cast(), from.len(), at) };
++        usize::try_from(written).map_err(|_| std::io::Error::last_os_error())
++    }
++
++    fn flush(&self) -> std::io::Result<()> {
++        self.sync_data()
++    }
++}
++
+ struct Worker {
+     index: usize,
+     stop: Stop,
+@@ -59,7 +99,8 @@ struct Worker {
+ 
+ pub struct Block {
+     id: [u8; ID_BYTES],
+-    file: Arc<File>,
++    /// One for each queue, or one for all of them.
++    stores: Vec<Arc<dyn Store>>,
+     sectors: u64,
+     queues: u16,
+     workers: Vec<Worker>,
+@@ -67,14 +108,24 @@ pub struct Block {
+ 
+ impl Block {
+     pub fn new(name: &BlockName, file: File, queues: u16) -> std::io::Result<Self> {
+-        let sectors = file.metadata()?.len() / SECTOR;
++        Self::over(name, vec![Arc::new(file)], queues)
++    }
++
++    /// A block whose bytes `stores` keep: one for each queue, or one for all of them.
++    pub fn over(
++        name: &BlockName,
++        stores: Vec<Arc<dyn Store>>,
++        queues: u16,
++    ) -> std::io::Result<Self> {
++        let size = stores.first().map_or(Ok(0), |store| store.size())?;
++        let sectors = size / SECTOR;
+         let mut id = [0; ID_BYTES];
+         let bytes = name.as_str().as_bytes();
+         let length = bytes.len().min(ID_BYTES);
+         id[..length].copy_from_slice(&bytes[..length]);
+         Ok(Self {
+             id,
+-            file: Arc::new(file),
++            stores,
+             sectors,
+             queues: queues.max(1),
+             workers: Vec::new(),
+@@ -120,6 +171,7 @@ impl Backend for Block {
+ 
+     fn activate(&mut self, activation: Activation) -> anyhow::Result<()> {
+         self.reset().end();
++        self.stores.iter().for_each(|store| store.let_go(false));
+         for (index, active) in activation.queues.into_iter().enumerate() {
+             let Some(active) = active else {
+                 continue;
+@@ -127,7 +179,7 @@ impl Backend for Block {
+             let stop = Stop::new()?;
+             let serving = Serving {
+                 memory: activation.memory.clone(),
+-                file: self.file.clone(),
++                store: self.stores[index % self.stores.len()].clone(),
+                 sectors: self.sectors,
+                 id: self.id,
+                 stop: stop.clone(),
+@@ -162,6 +214,7 @@ impl Backend for Block {
+ 
+     fn reset(&mut self) -> Ending {
+         let mut ending = Ending::default();
++        self.stores.iter().for_each(|store| store.let_go(true));
+         for worker in self.workers.drain(..) {
+             worker.stop.set();
+             ending.join(worker.thread);
+@@ -178,7 +231,7 @@ impl Drop for Block {
+ 
+ struct Serving {
+     memory: GuestMemoryMmap,
+-    file: Arc<File>,
++    store: Arc<dyn Store>,
+     sectors: u64,
+     id: [u8; ID_BYTES],
+     stop: Stop,
+@@ -243,7 +296,7 @@ impl Serving {
+                     );
+                     return Ok(());
+                 };
+-                let written = handle(memory, &self.file, self.sectors, &self.id, &descriptors);
++                let written = handle(memory, &*self.store, self.sectors, &self.id, &descriptors);
+                 queue.add_used(memory, head, written)?;
+             }
+             if self.stop.is_set() {
+@@ -266,7 +319,7 @@ fn notify(interrupt: &Interrupt) {
+ 
+ fn handle(
+     memory: &GuestMemoryMmap,
+-    file: &File,
++    store: &dyn Store,
+     sectors: u64,
+     id: &[u8; ID_BYTES],
+     descriptors: &[virtio_queue::desc::split::Descriptor],
+@@ -301,10 +354,10 @@ fn handle(
+     };
+     let mut written = 0u32;
+     let outcome = match Request::from(kind) {
+-        Request::In => transfer(memory, file, sectors, sector, data, Direction::In)
++        Request::In => transfer(memory, store, sectors, sector, data, Direction::In)
+             .inspect(|count| written = *count),
+-        Request::Out => transfer(memory, file, sectors, sector, data, Direction::Out).map(|_| 0),
+-        Request::Flush => file.sync_data().map(|()| 0).map_err(|_| Status::Failed),
++        Request::Out => transfer(memory, store, sectors, sector, data, Direction::Out).map(|_| 0),
++        Request::Flush => store.flush().map(|()| 0).map_err(|_| Status::Failed),
+         Request::Id => match data.first() {
+             Some(descriptor) if descriptor.is_write_only() => {
+                 let length = (descriptor.len() as usize).min(ID_BYTES);
+@@ -336,7 +389,7 @@ enum Direction {
+ 
+ fn transfer(
+     memory: &GuestMemoryMmap,
+-    file: &File,
++    store: &dyn Store,
+     sectors: u64,
+     sector: u64,
+     data: &[virtio_queue::desc::split::Descriptor],
+@@ -374,20 +427,11 @@ fn transfer(
+             let slice = memory
+                 .get_slice(address, length - done)
+                 .map_err(|_| Status::Failed)?;
+-            let pointer = slice.ptr_guard_mut().as_ptr();
+-            let offset = libc::off_t::try_from(position).map_err(|_| Status::Failed)?;
+-            // SAFETY: pointer and slice.len() describe guest memory that stays mapped while the machine's memory is held by this worker.
+-            let moved = unsafe {
+-                match direction {
+-                    Direction::In => {
+-                        libc::pread(file.as_raw_fd(), pointer.cast(), slice.len(), offset)
+-                    }
+-                    Direction::Out => {
+-                        libc::pwrite(file.as_raw_fd(), pointer.cast(), slice.len(), offset)
+-                    }
+-                }
+-            };
+-            let moved = usize::try_from(moved).map_err(|_| Status::Failed)?;
++            let moved = match direction {
++                Direction::In => store.read(position, &slice),
++                Direction::Out => store.write(position, &slice),
++            }
++            .map_err(|_| Status::Failed)?;
+             if moved == 0 {
+                 return Err(Status::Failed);
+             }
 diff --git a/worker/vmm/src/vm/virtio/mod.rs b/worker/vmm/src/vm/virtio/mod.rs
 index 9ff0c27d9..153b0eac6 100644
 --- a/worker/vmm/src/vm/virtio/mod.rs
