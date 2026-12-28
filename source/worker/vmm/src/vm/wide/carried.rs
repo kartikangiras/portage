@@ -1,0 +1,353 @@
+//! The state of a machine's processors and interrupt controllers as they cross from one of its servers to the other.
+//!
+//! It is what a move carries ([`arch::save_processor`]), less what both servers know already (what the processors show
+//! the machine of themselves), and with their time stamp counters going on: a crossing is no pause to the machine, only
+//! an instant that took long.
+//!
+//! [`arch::save_processor`]: crate::vm::arch::save_processor
+
+use std::io;
+use std::os::fd::AsRawFd;
+
+use anyhow::Context;
+use kvm_bindings::{
+    CpuId, KVM_IRQCHIP_IOAPIC, KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE,
+    KVM_MAX_CPUID_ENTRIES, KVM_VCPU_TSC_CTRL, KVM_VCPU_TSC_OFFSET, KVM_X86_DISABLE_EXITS_HLT, Msrs,
+    kvm_clock_data, kvm_cpuid_entry2, kvm_device_attr, kvm_enable_cap, kvm_irqchip, kvm_msr_entry,
+    kvm_vcpu_events, kvm_xsave,
+};
+use kvm_ioctls::{Kvm, VcpuFd, VmFd};
+use zerocopy::{FromBytes, Immutable, IntoBytes};
+
+use super::link::now;
+
+const TSC: u32 = 0x10;
+const TSC_DEADLINE: u32 = 0x6e0;
+/// The machine's wall clock, which KVM writes into the machine's memory as it is set: said once, as it starts.
+const WALL_CLOCKS: [u32; 2] = [0x11, 0x4b56_4d00];
+const KVM_CAP_X86_DISABLE_EXITS: u32 = kvm_bindings::KVM_CAP_X86_DISABLE_EXITS;
+const KVM_FEATURES: u32 = 0x4000_0001;
+/// What KVM offers a machine that keeps nothing in the machine's memory but its clock: the old and the new clock, and
+/// that it is stable. The rest (stolen time, faults told to the machine, ends of interrupts said in memory) is written
+/// by the host behind the processors' back, and a machine on two servers is offered none of it.
+const PLAIN_FEATURES: u32 = 1 | 1 << 1 | 1 << 3 | 1 << 24;
+const CHIPS: [u32; 3] = [
+    KVM_IRQCHIP_PIC_MASTER,
+    KVM_IRQCHIP_PIC_SLAVE,
+    KVM_IRQCHIP_IOAPIC,
+];
+
+fn put<T: IntoBytes + Immutable>(into: &mut Vec<u8>, value: &T) {
+    into.extend_from_slice(value.as_bytes());
+}
+
+fn get<T: FromBytes>(from: &mut &[u8]) -> anyhow::Result<T> {
+    let (value, rest) = T::read_from_prefix(from)
+        .map_err(|_| anyhow::anyhow!("what came of the machine's processors is cut short"))?;
+    *from = rest;
+    Ok(value)
+}
+
+/// The kernel's ioctls of a processor's attributes (KVM_SET_DEVICE_ATTR, KVM_GET_DEVICE_ATTR), which kvm-ioctls gives
+/// arm64's processors alone.
+const SET_ATTRIBUTE: libc::c_ulong = 0x4018_aee1;
+const GET_ATTRIBUTE: libc::c_ulong = 0x4018_aee2;
+
+fn offset_of(vcpu: &VcpuFd, order: libc::c_ulong, value: &mut u64) -> io::Result<()> {
+    let attribute = kvm_device_attr {
+        group: KVM_VCPU_TSC_CTRL,
+        attr: u64::from(KVM_VCPU_TSC_OFFSET),
+        addr: std::ptr::from_mut(value).addr() as u64,
+        flags: 0,
+    };
+    // SAFETY: both orders take a kvm_device_attr whose address is that of a live u64, read or written by the kernel.
+    match unsafe { libc::ioctl(vcpu.as_raw_fd(), order, &raw const attribute) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+fn counter() -> u64 {
+    // SAFETY: rdtsc has no preconditions.
+    unsafe {
+        std::arch::x86_64::_mm_lfence();
+        std::arch::x86_64::_rdtsc()
+    }
+}
+
+/// Has the machine's idle processors halt without leaving KVM: a KVM that can leave a processor waiting for memory
+/// halted instead, and fetches it on a thread of its own, would hide from us that a processor waits.
+pub fn stay_when_idle(vm: &VmFd) -> anyhow::Result<()> {
+    let mut cap = kvm_enable_cap {
+        cap: KVM_CAP_X86_DISABLE_EXITS,
+        ..Default::default()
+    };
+    cap.args[0] = u64::from(KVM_X86_DISABLE_EXITS_HLT);
+    vm.enable_cap(&cap)
+        .context("this host's KVM lets no processor halt within it")
+}
+
+/// Shows processor `vcpu` only those of KVM's own features that a machine on two servers can have.
+pub fn show_plain(vcpu: &VcpuFd) -> anyhow::Result<()> {
+    let mut entries = vcpu.get_cpuid2(KVM_MAX_CPUID_ENTRIES)?.as_slice().to_vec();
+    for entry in &mut entries {
+        if entry.function == KVM_FEATURES {
+            entry.eax &= PLAIN_FEATURES;
+        }
+    }
+    show(vcpu, &entries)
+}
+
+pub fn show(vcpu: &VcpuFd, entries: &[kvm_cpuid_entry2]) -> anyhow::Result<()> {
+    let cpuid = CpuId::from_entries(entries).map_err(|error| anyhow::anyhow!("{error:?}"))?;
+    vcpu.set_cpuid2(&cpuid)
+        .context("this host does not take the machine's CPUID")
+}
+
+pub fn shown(vcpu: &VcpuFd) -> anyhow::Result<Vec<u8>> {
+    let mut into = Vec::new();
+    for entry in vcpu.get_cpuid2(KVM_MAX_CPUID_ENTRIES)?.as_slice() {
+        put(&mut into, entry);
+    }
+    Ok(into)
+}
+
+pub fn read_shown(mut from: &[u8]) -> anyhow::Result<Vec<kvm_cpuid_entry2>> {
+    let mut entries = Vec::new();
+    while !from.is_empty() {
+        entries.push(get(&mut from)?);
+    }
+    Ok(entries)
+}
+
+/// The machine's time as its processors left a server: its time stamp counter and KVM's clock, and when they were read
+/// by the server's own clock.
+#[derive(Clone, Copy)]
+pub struct Time {
+    read: f64,
+    counter: u64,
+    clock: kvm_clock_data,
+}
+
+impl Time {
+    pub fn read(&self) -> f64 {
+        self.read
+    }
+
+    /// The machine's time now, `hertz` being how fast it counts: it went on as its processors crossed. Never before
+    /// `least`, the time the machine has seen already.
+    fn now(&self, hertz: f64, least: &Self) -> (u64, u64) {
+        let late = (now() - self.read).clamp(0.0, 1e6);
+        (
+            self.counter
+                .wrapping_add((late * hertz) as u64)
+                .max(least.counter),
+            (self.clock.clock + (late * 1e9) as u64).max(least.clock.clock),
+        )
+    }
+}
+
+/// What each server takes of the machine's processors and sets on its own.
+pub struct Carrier {
+    /// The MSRs that both servers' KVMs read and take, the deadline of the timer last: it is set once the counter is.
+    msrs: Vec<u32>,
+    hertz: f64,
+}
+
+/// The MSRs of `candidates`, or of all this host's KVM lists, that it reads of `vcpu` and takes back.
+pub fn msrs(kvm: &Kvm, vcpu: &VcpuFd, candidates: Option<&[u32]>) -> anyhow::Result<Vec<u32>> {
+    let listed = match candidates {
+        Some(candidates) => candidates.to_vec(),
+        None => kvm.get_msr_index_list()?.as_slice().to_vec(),
+    };
+    let taken = |index: u32| {
+        let entry = kvm_msr_entry {
+            index,
+            ..Default::default()
+        };
+        let Ok(mut one) = Msrs::from_entries(&[entry]) else {
+            return false;
+        };
+        vcpu.get_msrs(&mut one).ok() == Some(1) && vcpu.set_msrs(&one).ok() == Some(1)
+    };
+    let mut kept: Vec<u32> = listed
+        .into_iter()
+        .filter(|index| *index != TSC && !WALL_CLOCKS.contains(index) && taken(*index))
+        .collect();
+    kept.sort_by_key(|index| *index == TSC_DEADLINE);
+    Ok(kept)
+}
+
+impl Carrier {
+    pub fn new(msrs: Vec<u32>, vcpu: &VcpuFd) -> anyhow::Result<Self> {
+        let khz = vcpu
+            .get_tsc_khz()
+            .context("this host's processors do not say how fast they count")?;
+        Ok(Self {
+            msrs,
+            hertz: f64::from(khz) * 1e3,
+        })
+    }
+
+    /// Adds to `into` the machine's time and its interrupt controllers, as its processors stand still; answers its time.
+    pub fn take_chips(
+        &self,
+        vm: &VmFd,
+        first: &VcpuFd,
+        into: &mut Vec<u8>,
+    ) -> anyhow::Result<Time> {
+        let mut offset = 0;
+        offset_of(first, GET_ATTRIBUTE, &mut offset)
+            .context("cannot read the machine's time stamp counter")?;
+        let clock = vm.get_clock()?;
+        let (read, counted) = (now(), counter());
+        let time = Time {
+            read,
+            counter: counted.wrapping_add(offset),
+            clock,
+        };
+        put(into, &time.counter);
+        put(into, &time.clock);
+        for chip_id in CHIPS {
+            let mut chip = kvm_irqchip {
+                chip_id,
+                ..Default::default()
+            };
+            vm.get_irqchip(&mut chip)?;
+            put(into, &chip);
+        }
+        Ok(time)
+    }
+
+    /// Sets the machine's time and its interrupt controllers; answers how far its processors' counters are from this
+    /// host's. The time is the one that came along, read at `read` by this host's clock; or `kept`, this server's own
+    /// from when the processors left it: so the machine's clock is its home's, however the other server's runs.
+    pub fn set_chips(
+        &self,
+        vm: &VmFd,
+        from: &mut &[u8],
+        read: f64,
+        kept: Option<Time>,
+    ) -> anyhow::Result<u64> {
+        let came = Time {
+            read,
+            counter: get(from)?,
+            clock: get(from)?,
+        };
+        for chip_id in CHIPS {
+            let chip: kvm_irqchip = get(from)?;
+            anyhow::ensure!(
+                chip.chip_id == chip_id,
+                "the machine's interrupt controllers came out of order"
+            );
+            vm.set_irqchip(&chip)?;
+        }
+        let time = kept.unwrap_or(came);
+        let mut clock = time.clock;
+        clock.clock = time.now(self.hertz, &came).1;
+        clock.flags = 0;
+        vm.set_clock(&clock)?;
+        let (goes_on, counted) = (time.now(self.hertz, &came).0, counter());
+        Ok(goes_on.wrapping_sub(counted))
+    }
+
+    pub fn take(&self, vcpu: &VcpuFd, into: &mut Vec<u8>) -> anyhow::Result<()> {
+        put(into, &vcpu.get_mp_state()?);
+        put(into, &vcpu.get_regs()?);
+        put(into, &vcpu.get_sregs()?);
+        put(into, &vcpu.get_xsave()?);
+        put(into, &vcpu.get_xcrs()?);
+        put(into, &vcpu.get_debug_regs()?);
+        put(into, &vcpu.get_lapic()?);
+        put(into, &vcpu.get_vcpu_events()?);
+        let entries: Vec<_> = self
+            .msrs
+            .iter()
+            .map(|&index| kvm_msr_entry {
+                index,
+                ..Default::default()
+            })
+            .collect();
+        let mut msrs =
+            Msrs::from_entries(&entries).map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        let read = vcpu.get_msrs(&mut msrs)?;
+        anyhow::ensure!(
+            read == entries.len(),
+            "KVM reads the MSR {:#x} no more",
+            entries[read].index
+        );
+        for entry in msrs.as_slice() {
+            put(into, &entry.data);
+        }
+        Ok(())
+    }
+
+    pub fn set(&self, vcpu: &VcpuFd, from: &mut &[u8], mut offset: u64) -> anyhow::Result<()> {
+        vcpu.set_mp_state(get(from)?)?;
+        vcpu.set_regs(&get(from)?)?;
+        vcpu.set_sregs(&get(from)?)?;
+        let xsave: kvm_xsave = get(from)?;
+        // SAFETY: the area is a whole kvm_xsave, the size KVM_SET_XSAVE reads.
+        unsafe { vcpu.set_xsave(&xsave) }?;
+        vcpu.set_xcrs(&get(from)?)?;
+        vcpu.set_debug_regs(&get(from)?)?;
+        offset_of(vcpu, SET_ATTRIBUTE, &mut offset)
+            .context("cannot set the machine's time stamp counter")?;
+        vcpu.set_lapic(&get(from)?)?;
+        let events: kvm_vcpu_events = get(from)?;
+        let entries = self
+            .msrs
+            .iter()
+            .map(|&index| {
+                Ok(kvm_msr_entry {
+                    index,
+                    data: get(from)?,
+                    ..Default::default()
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let msrs = Msrs::from_entries(&entries).map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        let written = vcpu.set_msrs(&msrs)?;
+        anyhow::ensure!(
+            written == entries.len(),
+            "this host does not take the machine's MSR {:#x}",
+            entries[written].index
+        );
+        vcpu.set_vcpu_events(&events)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn time(read: f64, counter: u64, nanoseconds: u64) -> Time {
+        Time {
+            read,
+            counter,
+            clock: kvm_clock_data {
+                clock: nanoseconds,
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn the_machines_time_goes_on_as_its_processors_cross() {
+        let left = time(now() - 2.0, 1_000, 5_000_000_000);
+        let (counter, clock) = left.now(1e9, &left);
+        assert!((2_000_001_000..3_000_000_000).contains(&counter));
+        assert!((7_000_000_000..8_000_000_000).contains(&clock));
+    }
+
+    #[test]
+    fn the_machines_time_never_goes_back() {
+        let left = time(now(), 1_000, 5_000);
+        let seen = time(0.0, 1 << 60, 1 << 61);
+        assert_eq!(left.now(1e9, &seen), (1 << 60, 1 << 61));
+        // Read after now, by a clock taken to be ahead of what it is.
+        let ahead = time(now() + 5.0, 1_000, 5_000);
+        assert_eq!(ahead.now(1e9, &ahead), (1_000, 5_000));
+    }
+}
