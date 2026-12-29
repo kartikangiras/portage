@@ -15,6 +15,7 @@ use hyper_util::rt::TokioIo;
 use tokio::net::UnixStream;
 use tonic::transport::Endpoint;
 use virtax_machine::proto as machine;
+use virtax_vmm::proof::Key;
 use virtax_vmm::vmm_client::VmmClient;
 use virtax_vmm::{
     Assets, File, Fittings, KernelBoot, PauseRequest, ResumeRequest, StartRequest, StopRequest,
@@ -33,6 +34,7 @@ fn lender(said: &str) -> anyhow::Result<Wide> {
         at: at.to_owned(),
         home: Some(home.parse::<u64>()? << 20),
         away: away.parse::<u64>()? << 20,
+        key: Key::told()?.bytes().to_vec(),
     })
 }
 

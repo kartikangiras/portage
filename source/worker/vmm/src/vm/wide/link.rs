@@ -8,10 +8,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 
+use crate::proof::Key;
+
 /// What both servers' vmms speak: one of another build is refused as the machine starts.
-pub const SPOKEN: u32 = 2;
+pub const SPOKEN: u32 = 3;
 /// How long the lending server may take to answer as a machine starts.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// How long whoever connects to the lending server may take to prove that it is of the same cluster.
+const PROVES: Duration = Duration::from_secs(5);
 
 /// A message as it is written: numbers little end first, lists after their length.
 #[derive(Default)]
@@ -162,11 +166,16 @@ fn ready(stream: TcpStream) -> io::Result<TcpStream> {
     Ok(stream)
 }
 
-fn connect(at: SocketAddr) -> anyhow::Result<TcpStream> {
+fn connect(at: SocketAddr, key: Key) -> anyhow::Result<TcpStream> {
     let began = Instant::now();
     loop {
         match TcpStream::connect_timeout(&at, Duration::from_secs(5)) {
-            Ok(stream) => return Ok(ready(stream)?),
+            Ok(stream) => {
+                let stream = ready(stream)?;
+                key.asks(&stream)
+                    .with_context(|| format!("cannot borrow memory at {at}"))?;
+                return Ok(stream);
+            }
             Err(error) if began.elapsed() < PATIENCE => {
                 tracing::debug!(%at, %error, "the lending server does not answer yet");
                 std::thread::sleep(Duration::from_millis(200));
@@ -179,10 +188,30 @@ fn connect(at: SocketAddr) -> anyhow::Result<TcpStream> {
     }
 }
 
+/// The next connection of a server that knows `key`. Whoever does not is turned away, and nothing else comes of it.
+pub fn accept(listener: &TcpListener, key: Key) -> anyhow::Result<TcpStream> {
+    loop {
+        let (stream, from) = listener.accept()?;
+        let proven = || -> anyhow::Result<TcpStream> {
+            let stream = ready(stream)?;
+            stream.set_read_timeout(Some(PROVES))?;
+            key.lends(&stream)?;
+            stream.set_read_timeout(Some(PATIENCE))?;
+            Ok(stream)
+        };
+        match proven() {
+            Ok(stream) => return Ok(stream),
+            Err(error) => {
+                tracing::warn!(%from, error = format!("{error:#}"), "turned away from this server's memory");
+            }
+        }
+    }
+}
+
 impl Link {
     /// Asks the server at `at` to lend what `hello` says: the connections, once it agreed, and what it answered.
-    pub fn ask(at: SocketAddr, hello: &Out) -> anyhow::Result<(Self, Vec<u8>)> {
-        let cross = connect(at)?;
+    pub fn ask(at: SocketAddr, key: Key, hello: &Out) -> anyhow::Result<(Self, Vec<u8>)> {
+        let cross = connect(at, key)?;
         send(&cross, hello, &[])?;
         let mut answer = Vec::new();
         let answer = receive(&cross, &mut answer).context("the lending server does not answer")?;
@@ -196,22 +225,21 @@ impl Link {
         let rest = read.bytes()?.to_vec();
         let link = Self {
             cross,
-            ask: Mutex::new(connect(at)?),
-            give: connect(at)?,
-            touch: Mutex::new(connect(at)?),
-            call: Mutex::new(connect(at)?),
+            ask: Mutex::new(connect(at, key)?),
+            give: connect(at, key)?,
+            touch: Mutex::new(connect(at, key)?),
+            call: Mutex::new(connect(at, key)?),
         };
         link.settle()?;
         Ok((link, rest))
     }
 
     /// The other end of [`Link::ask`], once `cross` was answered yes.
-    pub fn answer(cross: TcpStream, listener: &TcpListener) -> anyhow::Result<Self> {
-        let next = || -> anyhow::Result<TcpStream> { Ok(ready(listener.accept()?.0)?) };
-        let give = next()?;
-        let ask = next()?;
-        let touch = next()?;
-        let call = next()?;
+    pub fn answer(cross: TcpStream, listener: &TcpListener, key: Key) -> anyhow::Result<Self> {
+        let give = accept(listener, key)?;
+        let ask = accept(listener, key)?;
+        let touch = accept(listener, key)?;
+        let call = accept(listener, key)?;
         let link = Self {
             cross,
             ask: Mutex::new(ask),
@@ -221,10 +249,6 @@ impl Link {
         };
         link.settle()?;
         Ok(link)
-    }
-
-    pub fn first(listener: &TcpListener) -> anyhow::Result<TcpStream> {
-        Ok(ready(listener.accept()?.0)?)
     }
 
     fn all(&self) -> [io::Result<TcpStream>; 5] {
@@ -343,6 +367,20 @@ mod tests {
         let mut said = Out::default();
         said.long(u64::MAX);
         assert!(In(&said.0).bytes().is_err());
+    }
+
+    #[test]
+    fn a_stranger_is_turned_away_and_the_next_server_is_heard() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        let accepts = std::thread::spawn(move || accept(&listener, Key::of("ours")).unwrap());
+        drop(TcpStream::connect(at).unwrap());
+        let refused = connect(at, Key::of("theirs")).unwrap_err();
+        assert!(format!("{refused:#}").contains("does not know this cluster's key"));
+        let ours = connect(at, Key::of("ours")).unwrap();
+        send(&ours, &said(), &[]).unwrap();
+        let accepted = accepts.join().unwrap();
+        assert_eq!(receive(&accepted, &mut Vec::new()).unwrap(), said().0);
     }
 
     #[test]

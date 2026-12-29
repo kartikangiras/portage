@@ -1,18 +1,19 @@
 virtax's installer takes the line in the cluster file that has a worker lend.
 
 diff --git a/installer/cluster.example.toml b/installer/cluster.example.toml
-index 4c22a1e2a..49553bcde 100644
+index 4c22a1e2a..76c800b5c 100644
 --- a/installer/cluster.example.toml
 +++ b/installer/cluster.example.toml
-@@ -348,6 +348,12 @@ spare = 2
+@@ -348,6 +348,13 @@ spare = 2
  #   - "each" (default): a connection of its own for each call.
  #   - "shared": every call on one connection.
  # move_connections = "each"
 +# Optional: lend some of this worker's memory to another worker (x86-64 only). A
 +# machine that does not fit into what that worker has left then lives on both, its
 +# processors on one of the two at a time. This worker offers its own machines less by
-+# as much, and the other one offers its machines more. What the two say to each other,
-+# on port 7404, is neither encrypted nor signed: they need a network of their own.
++# as much, and the other one offers its machines more. The two prove to each other, on
++# port 7404, that they know the cluster's node key. What they say there is not encrypted,
++# as with a machine that moves: they need a network that nobody else listens on.
 +# lend = { to = "worker-0", memory = "16GiB" }
  # Optional: how a moving machine's memory is read: "mapping" (default) or "module"
  # (default, and the only choice, with put_away).

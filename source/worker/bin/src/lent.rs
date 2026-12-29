@@ -14,6 +14,8 @@ use std::time::Duration;
 use anyhow::Context;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
+use virtax_cluster::configuration::NodeKey;
+use virtax_vmm::proof::{self, Key};
 
 use crate::MachineId;
 
@@ -42,6 +44,12 @@ impl std::str::FromStr for Lent {
         };
         read().ok_or_else(|| format!("it is ADDRESS:PORT,MIB, not {said:?}"))
     }
+}
+
+/// What the vmms of both workers prove to each other that they know, made of
+/// the cluster's node key, which no vmm is told.
+pub fn key(node: Option<&NodeKey>) -> Key {
+    node.map_or_else(Key::default, |node| Key::of(node.expose()))
 }
 
 /// What this worker lends and what it borrows, in bytes.
@@ -199,6 +207,7 @@ pub async fn lend(
     program: PathBuf,
     beside: PathBuf,
     lent: Lent,
+    key: Key,
     stop: tokio_util::sync::CancellationToken,
 ) {
     if let Some(pid) = left_over(&beside) {
@@ -211,7 +220,7 @@ pub async fn lend(
         let started = match std::net::TcpListener::bind(lent.at) {
             Ok(free) => {
                 drop(free);
-                start(&program, &beside, lent)
+                start(&program, &beside, lent, key)
             }
             Err(error) if error.kind() == ErrorKind::AddrInUse => Ok(()),
             Err(error) => Err(error).with_context(|| format!("cannot listen at {}", lent.at)),
@@ -242,7 +251,7 @@ fn left_over(beside: &Path) -> Option<i32> {
     lends.then_some(pid)
 }
 
-fn start(program: &Path, beside: &Path, lent: Lent) -> anyhow::Result<()> {
+fn start(program: &Path, beside: &Path, lent: Lent, key: Key) -> anyhow::Result<()> {
     let log = std::fs::File::create(beside.join("lend.log"))?;
     let mut command = tokio::process::Command::new(program);
     command
@@ -250,6 +259,7 @@ fn start(program: &Path, beside: &Path, lent: Lent) -> anyhow::Result<()> {
         .arg(lent.at.to_string())
         .arg("--lend-mib")
         .arg((lent.memory >> 20).to_string())
+        .env(proof::TOLD, key.digits())
         .env(
             "VIRTAX_LOG",
             std::env::var("VIRTAX_LOG").unwrap_or_else(|_| "info".into()),

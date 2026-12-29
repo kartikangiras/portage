@@ -21,6 +21,7 @@ use super::{
     Wide, lay_as, left, lock, spawn,
 };
 use crate::assets::Mapping;
+use crate::proof::Key;
 use crate::vm::bus::{Bus, Device, shared};
 use crate::vm::vcpu::{Buses, Gate, Processors, Wanted};
 use crate::vm::{Ending, arch, memory};
@@ -39,16 +40,16 @@ extern "C" fn replaced(_signal: libc::c_int) {
     }
 }
 
-/// Lends to one machine after another, each at most `most` bytes, what asks for it at `at`.
-pub fn lend(at: SocketAddr, most: u64) -> anyhow::Result<()> {
+/// Lends to one machine after another, each at most `most` bytes, what a server that knows `key` asks for at `at`.
+pub fn lend(at: SocketAddr, most: u64, key: Key) -> anyhow::Result<()> {
     let listener = TcpListener::bind(at).with_context(|| format!("cannot listen at {at}"))?;
     // SAFETY: the handler touches nothing but two atomics.
     unsafe { libc::signal(libc::SIGUSR1, replaced as *const () as libc::sighandler_t) };
     tracing::info!(%at, most_mib = most >> 20, "this server lends its memory and its processors");
     while !LAST.load(Ordering::SeqCst) {
-        let cross = Link::first(&listener)?;
+        let cross = link::accept(&listener, key)?;
         LIVES.store(true, Ordering::SeqCst);
-        match one(cross, &listener, most) {
+        match one(cross, &listener, most, key) {
             Ok(()) => tracing::info!("the machine this server lent to has ended"),
             Err(error) => {
                 tracing::error!(error = format!("{error:#}"), "cannot lend to a machine");
@@ -138,7 +139,7 @@ fn build(hello: &[u8], most: u64) -> anyhow::Result<Built> {
     })
 }
 
-fn one(cross: TcpStream, listener: &TcpListener, most: u64) -> anyhow::Result<()> {
+fn one(cross: TcpStream, listener: &TcpListener, most: u64, key: Key) -> anyhow::Result<()> {
     let mut hello = Vec::new();
     let hello = link::receive(&cross, &mut hello)?;
     let Built {
@@ -166,7 +167,7 @@ fn one(cross: TcpStream, listener: &TcpListener, most: u64) -> anyhow::Result<()
         answer.word(0).bytes(&taken.0);
         link::send(&cross, &answer, &[])?;
     }
-    let link = Link::answer(cross, listener)?;
+    let link = Link::answer(cross, listener, key)?;
     let _shown = match bytes {
         0 => None,
         _ => {

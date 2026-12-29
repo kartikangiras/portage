@@ -37,6 +37,7 @@ use super::vcpu::{Buses, Paused, Processors, Threads};
 use super::{Ending, pci};
 use crate::assets::Mapping;
 use crate::fitting::{Fittings, Wide as Ordered};
+use crate::proof::Key;
 use carried::{Carrier, Time};
 use hunger::{Hunger, Verdict};
 use link::{In, Link, Out, now};
@@ -51,6 +52,7 @@ const KEPT_PART: u64 = 32;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Asked {
     at: SocketAddr,
+    key: Key,
     home: u64,
     away: u64,
 }
@@ -59,6 +61,7 @@ pub struct Asked {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Offer {
     at: SocketAddr,
+    key: Key,
     lent: u64,
     own: u64,
 }
@@ -73,12 +76,13 @@ pub fn borrows(memory: u64, fittings: &mut Fittings) -> anyhow::Result<()> {
             fittings.memory = None;
             return Ok(());
         }
-        (Some(Ordered { at, away, .. }), _) => Some(Offer {
+        (Some(Ordered { at, key, away, .. }), _) => Some(Offer {
             at,
+            key,
             lent: away,
             own: u64::MAX,
         }),
-        (None, Some(said)) => Some(Offer::read(&said)?),
+        (None, Some(said)) => Some(Offer::read(&said, Key::told()?)?),
         (None, None) => None,
     };
     fittings.wide = None;
@@ -99,6 +103,7 @@ pub fn borrows(memory: u64, fittings: &mut Fittings) -> anyhow::Result<()> {
         fittings.memory = None;
         fittings.wide = Some(Ordered {
             at: offer.at,
+            key: offer.key,
             home: Some(home),
             away: offer.lent,
         });
@@ -107,13 +112,16 @@ pub fn borrows(memory: u64, fittings: &mut Fittings) -> anyhow::Result<()> {
 }
 
 impl Offer {
-    fn read(said: &str) -> anyhow::Result<Self> {
+    fn read(said: &str, key: Key) -> anyhow::Result<Self> {
         let mut words = said.split(',');
         let mib = |word: &str| Some(word.parse::<u64>().ok()? << 20);
         (|| {
             let (at, lent) = (words.next()?.parse().ok()?, mib(words.next()?)?);
             let own = words.next().map_or(Some(u64::MAX), mib)?;
-            words.next().is_none().then_some(Self { at, lent, own })
+            words
+                .next()
+                .is_none()
+                .then_some(Self { at, key, lent, own })
         })()
         .with_context(|| format!("VIRTAX_BORROW is ADDRESS:PORT,MIB[,MIB], not {said:?}"))
     }
@@ -802,9 +810,20 @@ pub struct Laid {
 
 /// Lays the memory of a machine that starts out for two servers.
 pub fn lay(guest: &GuestMemoryMmap, ordered: Ordered) -> anyhow::Result<Laid> {
-    let Ordered { at, home, away } = ordered;
+    let Ordered {
+        at,
+        key,
+        home,
+        away,
+    } = ordered;
     let home = home.context("nobody said how much of the machine is here")?;
-    lay_as(Who::Home, guest, home, away, Some(Asked { at, home, away }))
+    let asked = Asked {
+        at,
+        key,
+        home,
+        away,
+    };
+    lay_as(Who::Home, guest, home, away, Some(asked))
 }
 
 fn lay_as(
@@ -1002,7 +1021,7 @@ impl Laid {
         hello
             .long(shown.map_or(0, |(at, _)| *at))
             .long(shown.map_or(0, |(_, mapping)| mapping.bytes()));
-        let (link, answer) = Link::ask(asked.at, &hello)?;
+        let (link, answer) = Link::ask(asked.at, asked.key, &hello)?;
         if let Some((_, mapping)) = shown {
             let sent = mapping.send(&link.cross);
             sent.context("cannot show the machine's assets on the other server")?;
@@ -1319,7 +1338,8 @@ mod tests {
 
     #[test]
     fn only_a_machine_larger_than_what_is_left_borrows() {
-        let offer = Offer::read("10.0.0.2:7404,4096").unwrap();
+        let read = |said: &str| Offer::read(said, Key::default());
+        let offer = read("10.0.0.2:7404,4096").unwrap();
         let home = |gib: u64| offer.home(gib * GIB, 3 * GIB);
         assert_eq!(home(3).unwrap(), None);
         assert_eq!(home(6).unwrap(), Some(3 * GIB));
@@ -1327,7 +1347,7 @@ mod tests {
         let refused = home(8).unwrap_err().to_string();
         assert!(refused.contains("8192 MiB"), "{refused}");
         let capped = |own: &str, gib: u64| {
-            let offer = Offer::read(&format!("10.0.0.2:7404,4096,{own}")).unwrap();
+            let offer = read(&format!("10.0.0.2:7404,4096,{own}")).unwrap();
             offer
                 .home(gib * GIB, 3 * GIB)
                 .unwrap()
@@ -1337,7 +1357,7 @@ mod tests {
         assert_eq!(capped("2048", 3), Some(2), "no more than it may give");
         assert_eq!(capped("9216", 4), Some(3), "no more than it has");
         for unread in ["10.0.0.2,4096", "10.0.0.2:7404", "10.0.0.2:7404,1,2,3"] {
-            assert!(Offer::read(unread).is_err());
+            assert!(read(unread).is_err());
         }
     }
 
