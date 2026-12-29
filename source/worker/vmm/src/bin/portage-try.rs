@@ -82,8 +82,8 @@ async fn grow(orders: &str, mib: &str) -> anyhow::Result<()> {
     let busy = vmm.resize(asked).await?.into_inner();
     let has = busy.holding.map_or(0, |machine| machine.memory >> 20);
     println!(
-        "portage-try: the machine has {has} MiB after {:?}",
-        began.elapsed()
+        "portage-try: the machine has {has} MiB after {:.1} s",
+        began.elapsed().as_secs_f64()
     );
     Ok(())
 }
