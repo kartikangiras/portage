@@ -713,11 +713,10 @@ impl Side {
         };
         {
             let mut hunger = lock(&self.hunger);
-            if let Some(page) = went_for {
-                hunger.learn(verdict);
-                if verdict == Verdict::InVain {
-                    self.pages.in_vain(page);
-                }
+            if let Some(page) = went_for
+                && hunger.learn(verdict)
+            {
+                self.pages.in_vain(page);
             }
             hunger.come(now(), cost);
         }
