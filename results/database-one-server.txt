@@ -1,0 +1,16 @@
+$ vx machine logs --follow mch_21b943a8cb6ec2092393        # the same with fewer accounts, in a machine of 12 GiB on the larger server alone
+
+     4 s  PostgreSQL 17.12, 2 processors, 11963 MiB of memory
+done in 189.42 s (drop tables 0.00 s, create tables 0.00 s, primary keys 0.00 s, client-side generate 189.05 s, vacuum 0.36 s).
+   194 s  loaded 60000000 accounts, 9818 MiB in memory
+   196 s  audit 1: the books balance at 0 after 0 transactions; 60000000 accounts read in 2 s
+   376 s  973671 transactions in 180 s, 5409 a second, 0.370 ms each; failed: 0
+   381 s  audit 2: the books balance at 908089 after 973671 transactions; 60000000 accounts read in 5 s
+   561 s  971292 transactions in 180 s, 5396 a second, 0.371 ms each; failed: 0
+   566 s  audit 3: the books balance at -2730157 after 1944963 transactions; 60000000 accounts read in 5 s
+   746 s  1034155 transactions in 180 s, 5745 a second, 0.348 ms each; failed: 0
+   751 s  audit 4: the books balance at -5017595 after 2979118 transactions; 60000000 accounts read in 5 s
+   784 s  the index names each account once and in order
+   784 s  9967 MiB in memory; 0 pages with a wrong checksum
+   786 s  Blocks scanned: 1277730, bad checksums: 0
+   786 s  done: 2979118 transactions, 4 audits, 0 of them wrong

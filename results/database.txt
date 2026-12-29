@@ -1,0 +1,40 @@
+$ vx machine logs --follow mch_6a6f983f64217c0d556e        # one machine of 33.5 GiB on two servers of 31.4 and 7.8 GiB
+
+     4 s  PostgreSQL 17.12, 2 processors, 33563 MiB of memory
+done in 628.49 s (drop tables 0.00 s, create tables 0.01 s, primary keys 0.00 s, client-side generate 625.52 s, vacuum 2.96 s).
+   633 s  loaded 197000000 accounts, 32219 MiB in memory
+   673 s  audit 1: the books balance at 0 after 0 transactions; 197000000 accounts read in 40 s
+   854 s  546632 transactions in 180 s, 3036 a second, 0.659 ms each; failed: 0
+   937 s  audit 2: the books balance at -805444 after 546632 transactions; 197000000 accounts read in 83 s
+  1117 s  393321 transactions in 180 s, 2186 a second, 0.915 ms each; failed: 0
+  1188 s  audit 3: the books balance at -2243093 after 939953 transactions; 197000000 accounts read in 71 s
+  1368 s  408865 transactions in 180 s, 2271 a second, 0.880 ms each; failed: 0
+  1448 s  audit 4: the books balance at -1910236 after 1348818 transactions; 197000000 accounts read in 80 s
+  1629 s  386783 transactions in 180 s, 2148 a second, 0.931 ms each; failed: 0
+  1699 s  audit 5: the books balance at -1988943 after 1735601 transactions; 197000000 accounts read in 70 s
+  1879 s  433303 transactions in 180 s, 2406 a second, 0.831 ms each; failed: 0
+  1949 s  audit 6: the books balance at 939230 after 2168904 transactions; 197000000 accounts read in 70 s
+  2129 s  387478 transactions in 180 s, 2152 a second, 0.929 ms each; failed: 0
+  2199 s  audit 7: the books balance at 1293385 after 2556382 transactions; 197000000 accounts read in 70 s
+  2380 s  428333 transactions in 180 s, 2380 a second, 0.840 ms each; failed: 0
+  2445 s  audit 8: the books balance at 5288819 after 2984715 transactions; 197000000 accounts read in 65 s
+  2625 s  379398 transactions in 180 s, 2108 a second, 0.949 ms each; failed: 0
+  2697 s  audit 9: the books balance at 7441080 after 3364113 transactions; 197000000 accounts read in 72 s
+  2878 s  410508 transactions in 180 s, 2280 a second, 0.877 ms each; failed: 0
+  2942 s  audit 10: the books balance at 9219916 after 3774621 transactions; 197000000 accounts read in 64 s
+  3123 s  412599 transactions in 180 s, 2291 a second, 0.873 ms each; failed: 0
+  3197 s  audit 11: the books balance at 4756510 after 4187220 transactions; 197000000 accounts read in 74 s
+  3377 s  415702 transactions in 180 s, 2309 a second, 0.866 ms each; failed: 0
+  3452 s  audit 12: the books balance at 7178689 after 4602922 transactions; 197000000 accounts read in 75 s
+  3632 s  402845 transactions in 180 s, 2237 a second, 0.894 ms each; failed: 0
+  3707 s  audit 13: the books balance at 5426457 after 5005767 transactions; 197000000 accounts read in 75 s
+  3887 s  382576 transactions in 180 s, 2125 a second, 0.941 ms each; failed: 0
+  3963 s  audit 14: the books balance at 4154210 after 5388343 transactions; 197000000 accounts read in 76 s
+  4143 s  395000 transactions in 180 s, 2194 a second, 0.911 ms each; failed: 0
+  4217 s  audit 15: the books balance at 3267914 after 5783343 transactions; 197000000 accounts read in 74 s
+  4397 s  385725 transactions in 180 s, 2142 a second, 0.933 ms each; failed: 0
+  4469 s  audit 16: the books balance at 2863302 after 6169068 transactions; 197000000 accounts read in 72 s
+  5285 s  the index names each account once and in order
+  5285 s  32527 MiB in memory; 0 pages with a wrong checksum
+  5307 s  Blocks scanned: 4165457, bad checksums: 0
+  5307 s  done: 6169068 transactions, 16 audits, 0 of them wrong

@@ -1,0 +1,41 @@
+== one-7: machine 3000 MiB, servers have 0 and 0 MiB (0: no limit), 1 processors, unchanged virtax on server 1 alone
+llm: the model is in memory after 2.18 s; MemFree: 483 MiB Cached: 2383 MiB
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 7.30 ± 0.11 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 7.48 ± 0.10 |
+server 1: at most 2753 MiB used; killed for want of memory: 0; processor time 83.7 s
+== two-7: machine 3000 MiB, server 1 gives 1500, server 2 gives 1500, they have 2000 and 2000 MiB for it (0: no limit), 1 processors; 12:59:14
+llm: the model is in memory after 8.55 s; MemFree: 489 MiB Cached: 2383 MiB
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 5.75 ± 0.38 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 5.42 ± 0.10 |
+server 1: at most 1767 MiB used; killed for want of memory: 0; processor time 66.3 s
+== one-8: machine 3000 MiB, servers have 0 and 0 MiB (0: no limit), 1 processors, unchanged virtax on server 1 alone
+llm: the model is in memory after 2.21 s; MemFree: 483 MiB Cached: 2383 MiB
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 7.36 ± 0.06 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 7.38 ± 0.08 |
+server 1: at most 2722 MiB used; killed for want of memory: 0; processor time 83.4 s
+== two-8: machine 3000 MiB, server 1 gives 1500, server 2 gives 1500, they have 2000 and 2000 MiB for it (0: no limit), 1 processors; 13:22:12
+llm: the model is in memory after 11.23 s; MemFree: 489 MiB Cached: 2383 MiB
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 4.97 ± 0.60 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 1 | mmap | 0 | tg64 | 5.38 ± 0.30 |
+server 1: at most 1838 MiB used; killed for want of memory: 0; processor time 67.1 s
+== two2-3: machine 3000 MiB, server 1 gives 1500, server 2 gives 1500, they have 2000 and 2000 MiB for it (0: no limit), 2 processors; 13:16:14
+llm: the model is in memory after 8.95 s; MemFree: 481 MiB Cached: 2383 MiB
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 2 | mmap | 0 | tg64 | 8.92 ± 0.80 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 2 | mmap | 0 | tg64 | 9.10 ± 0.82 |
+server 1: at most 1901 MiB used; killed for want of memory: 0; processor time 85.5 s
+== f4-3: machine 3000 MiB, home 1500, lent 1500, two halves of server 1, 4 processors
+llm: the model is in memory after 7.06 s; MemFree: 475 MiB Cached: 2383 MiB
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 4 | mmap | 0 | tg32 | 13.67 ± 3.13 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 4 | mmap | 0 | tg32 | 16.85 ± 0.30 |
+llm: | qwen3 4B Q4_K - Medium | 2.32 GiB | 4.02 B | CPU | 4 | mmap | 0 | tg32 | 17.06 ± 1.23 |
+server 1: at most 1971 MiB used; killed for want of memory: 0; processor time 106.9 s
+
+== d-flood: machine 1000 MiB, server 1 gives 600, server 2 gives 600, they have 0 and 0 MiB for it (0: no limit), 2 processors; 13:18:24
+ask: 97556 answers, 5009466 KiB both ways, broken connections: 0, WRONG BYTES: 0; half came within 0.2 ms, 99 in 100 within 2.5 ms, the slowest took 149.0 ms
+check: the end after 40.72 s: memory 700 MiB written, 11126 MiB checked in 10 rounds, all 700 MiB of it read back at the end; scattered 23 MiB; disk 64 MiB, 16 MiB of it read back at the end; network 5009466 KiB; WRONG BYTES: 0
+== d-four: machine 1000 MiB, server 1 gives 600, server 2 gives 600, they have 0 and 0 MiB for it (0: no limit), 4 processors; 13:19:11
+ask: 107 answers, 5784 KiB both ways, broken connections: 0, WRONG BYTES: 0; half came within 11.6 ms, 99 in 100 within 126.0 ms, the slowest took 256.3 ms
+check: the end after 40.87 s: memory 700 MiB written, 83987 MiB checked in 132 rounds, all 700 MiB of it read back at the end; scattered 64 MiB; disk 152 MiB, 16 MiB of it read back at the end; network 5784 KiB; WRONG BYTES: 0
+== d-little: machine 1000 MiB, server 1 gives 250, server 2 gives 900, they have 0 and 0 MiB for it (0: no limit), 2 processors; 13:19:58
+ask: 107 answers, 5784 KiB both ways, broken connections: 0, WRONG BYTES: 0; half came within 19.2 ms, 99 in 100 within 194.7 ms, the slowest took 230.4 ms
+check: the end after 41.15 s: memory 700 MiB written, 49435 MiB checked in 71 rounds, all 700 MiB of it read back at the end; scattered 20 MiB; disk 56 MiB, 16 MiB of it read back at the end; network 5784 KiB; WRONG BYTES: 0

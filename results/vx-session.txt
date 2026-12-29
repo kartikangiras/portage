@@ -1,0 +1,122 @@
+# virtax 0.1.24 as it is released, on both servers
+
+$ vx node list
+NAME      KIND     ARCHITECTURE  ADDRESS       MEMBERSHIP  PLACEMENT  HEALTH  BUILD             RULES
+ctl-0     control  x86-64        10.0.0.3                                     725b80e7220e75ca  5-12
+server-1  worker   x86-64        10.0.0.1      serving     included   alive   725b80e7220e75ca  5-12
+server-2  worker   x86-64        10.0.0.2      serving     included   alive   725b80e7220e75ca  5-12
+
+$ vx machine create dsk_dac5fb2206f40533314d --name books --cpus 2 --memory 34304M --wait
+error: no worker has room for the machine
+  why: every worker lacks free memory: server-1 has 30.0 GiB free of 31.4 GiB and the machine needs 33.5 GiB; server-2 has 7.0 GiB free of 7.8 GiB and the machine needs 33.5 GiB
+
+$ vx machine list
+No machines.
+
+# This fork on both servers, and the one line
+
+$ grep -A5 server-2 cluster.toml
+name = "server-2"
+ssh = "server-2"
+at = "10.0.0.2"
+spare = 0
+lend = { to = "server-1", memory = "5888MiB" }
+
+$ virtax-install up cluster.toml
+virtax-install: the cluster file is cluster.toml, and its state is in ./.virtax-state
+virtax-install: target release 0.1.24-two-servers.4 (the host module built on each worker from virtax-host-dkms_0.1.24_all.deb)
+virtax-install: running preflight checks over SSH...
+  ok: ctl-0 (ctl-0)
+  ok: server-2 (server-2)
+  ok: server-1 (server-1)
+  warning: node 'ctl-0' is on a host with 452 MiB of memory, below the 1 GiB recommended for a host of a control or an ingress node
+  warning: ... (that the firewall of each of the two forwards nothing for machines)
+virtax-install: control node 'ctl-0' is already up to date (release 0.1.24-two-servers.4)
+virtax-install: connected to control plane leader ctl-0
+virtax-install: upgrading worker 'server-1' on server-1 (worker.env changed)...
+  draining worker 'server-1'...
+  worker 'server-1' is drained
+  worker 'server-1' holds nothing of any machine
+  virtax-node[worker]: downloading manifest.json
+  virtax-node[worker]: worker binaries 0.1.24-two-servers.4 are already installed
+  virtax-node[worker]: this host forwards packets already: left as it is
+  virtax-node[worker]: guest bundle 0.1.24-two-servers.4 is already installed
+  virtax-node[worker]: virtax-storage.service is already up to date
+  virtax-node[worker]: virtax-worker.service restarted
+  undrained worker 'server-1'
+virtax-install: upgrading worker 'server-2' on server-2 (worker.env changed)...
+  draining worker 'server-2'...
+  worker 'server-2' is drained
+  worker 'server-2' holds nothing of any machine
+  virtax-node[worker]: downloading manifest.json
+  virtax-node[worker]: worker binaries 0.1.24-two-servers.4 are already installed
+  virtax-node[worker]: this host forwards packets already: left as it is
+  virtax-node[worker]: guest bundle 0.1.24-two-servers.4 is already installed
+  virtax-node[worker]: virtax-storage.service is already up to date
+  virtax-node[worker]: virtax-worker.service restarted
+  undrained worker 'server-2'
+
+Virtax 0.1.24-two-servers.4 is up!
+  control nodes: 1
+  joined learners: 2
+  state directory: ./.virtax-state
+  operator API key: ./.virtax-state/api-key
+  control API for callers: 10.0.0.3:7400
+  web console: http://10.0.0.3:7480
+
+$ vx node get server-1
+                Name: server-1
+                Kind: worker
+        Architecture: x86-64
+             Address: 10.0.0.1
+          Membership: serving
+           Placement: included
+              Health: alive
+          Processors: 16
+              Memory: 35.1 GiB
+       Memory in use: 1.7 GiB
+  Memory reclaimable: 4.7 GiB
+        Memory given: 0 B
+                Pool: 64 GiB
+           Pool free: 63.1 GiB
+                Disk: 97.9 GiB
+           Disk used: 70.4 GiB
+ Not in the pool yet: 0 B
+Cached from the pool: 0 B
+          Overcommit: 2
+               Build: 725b80e7220e75ca
+       Applies rules: 5-12
+
+# The same machine again, now with the database in it
+
+$ vx machine create dsk_dac5fb2206f40533314d --name books --cpus 2 --memory 34304M --command bash --wait -- -c "$(cat postgres.sh)" postgres 1970 60
+│ Creating machine mch_6a6f983f64217c0d556e
+          ID: mch_6a6f983f64217c0d556e
+        Name: books
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: server-1
+  Processors: 2 of at most 2
+      Memory: 33.5 GiB of at most 33.5 GiB
+     Devices: boot  block  dsk_dac5fb2206f40533314d
+     Command: bash -c ... postgres 1970 60
+ Stop signal: INT
+   Variables: GOSU_VERSION=1.20
+              LANG=en_US.utf8
+              PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/postgresql/17/bin
+              PGDATA=/var/lib/postgresql/data
+              PG_MAJOR=17
+              PG_VERSION=17.12-1.pgdg13+1
+
+$ vx machine list
+ID                        NAME   KIND  PHASE    CPUS  MEMORY    WORKER
+mch_6a6f983f64217c0d556e  books  oci   running  2     33.5 GiB  server-1
+
+$ vx machine exec mch_6a6f983f64217c0d556e -- free -m
+               total        used        free      shared  buff/cache   available
+Mem:           33563         276       33505           0          12       33287
+Swap:              0           0           0
+
+$ vx machine logs mch_6a6f983f64217c0d556e
+     4 s  PostgreSQL 17.12, 2 processors, 33563 MiB of memory
