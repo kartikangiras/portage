@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 
 use super::keeper::{self, Contents, Piece};
-use super::pages::{self, PAGE, Run};
+use super::pages::{PAGE, Run};
 use crate::proof::Key;
 
 /// What both servers' vmms speak: one of another build is refused as the machine starts.
-pub const SPOKEN: u32 = 6;
+pub const SPOKEN: u32 = 8;
 /// How long the lending server may take to answer as a machine starts, and one that was lost and is asked again.
 pub const PATIENCE: Duration = Duration::from_secs(60);
 pub const AGAIN: Duration = Duration::from_secs(4);
@@ -151,14 +151,18 @@ pub fn send_pages(to: &TcpStream, pages: &[u32], pieces: &[IoSlice<'_>]) -> io::
     write_all(to, &mut said)
 }
 
-fn receive_pages(mut from: &TcpStream, count: usize) -> io::Result<Piece> {
+fn receive_numbers(mut from: &TcpStream, count: usize) -> io::Result<Vec<u32>> {
     if count > keeper::PIECE {
         return Err(io::Error::other(format!("{count} pages come at once")));
     }
     let mut words = vec![0; count * 4];
     from.read_exact(&mut words)?;
     let words = words.as_chunks::<4>().0.iter();
-    let pages = words.map(|word| u32::from_le_bytes(*word)).collect();
+    Ok(words.map(|word| u32::from_le_bytes(*word)).collect())
+}
+
+fn receive_pages(mut from: &TcpStream, count: usize) -> io::Result<Piece> {
+    let pages = receive_numbers(from, count)?;
     let mut contents = Contents::new(count);
     from.read_exact(&mut contents)?;
     Ok(Piece { pages, contents })
@@ -188,6 +192,10 @@ pub enum Asked {
     Give { run: Run, new: bool },
     /// To have these for its own from now on, which the asking one may have too.
     Have { piece: Piece, both: bool },
+    /// To have these no longer: they are the asking one's.
+    Back { pages: Vec<u32> },
+    /// That the asking one does not have these any more, which are the other's own: some `changed`, and some did not.
+    Gone { changed: Piece, same: Vec<u32> },
 }
 
 impl std::fmt::Debug for Piece {
@@ -200,13 +208,18 @@ const GIVE: u32 = 0;
 const GIVE_NEW: u32 = 1;
 const HAVE: u32 = 2;
 const HAVE_TOO: u32 = 3;
+const BACK: u32 = 4;
+const GONE: u32 = 5;
 
-fn ask(kind: u32, run: Run) -> [u8; 16] {
-    let mut request = [0; 16];
-    let words = [kind, run.first, run.count, run.step.cast_unsigned()];
-    for (into, word) in request.as_chunks_mut::<4>().0.iter_mut().zip(words) {
-        *into = word.to_le_bytes();
-    }
+/// How long what is asked is, but for the pages that it tells of.
+const ASKED: usize = 28;
+
+fn ask(kind: u32, run: Run) -> [u8; ASKED] {
+    let mut request = [0; ASKED];
+    request[..4].copy_from_slice(&kind.to_le_bytes());
+    request[4..8].copy_from_slice(&run.first.to_le_bytes());
+    request[8..12].copy_from_slice(&run.step.to_le_bytes());
+    request[12..].copy_from_slice(&run.which.to_le_bytes());
     request
 }
 
@@ -235,10 +248,8 @@ pub fn answered(mut from: &TcpStream, into: &mut Contents) -> io::Result<usize> 
 
 /// Has the other server have the pages of `piece` for its own, `both` when they stay here too: it says when it does.
 pub fn give_away(with: &TcpStream, piece: &Piece, both: bool) -> io::Result<()> {
-    let count = piece.pages.len() as u32;
-    let (first, step) = (0, 0);
     let kind = if both { HAVE_TOO } else { HAVE };
-    let mut head = ask(kind, Run { first, count, step }).to_vec();
+    let mut head = ask(kind, Run::new(piece.pages.len() as u32, 0, 0)).to_vec();
     for page in &piece.pages {
         head.extend_from_slice(&page.to_le_bytes());
     }
@@ -246,33 +257,63 @@ pub fn give_away(with: &TcpStream, piece: &Piece, both: bool) -> io::Result<()> 
     write_all(with, said)
 }
 
+/// Has the other server have `pages`, its own until now, no longer: it says when it does not.
+pub fn take_back(mut with: &TcpStream, pages: &[u32]) -> io::Result<()> {
+    let mut said = ask(BACK, Run::new(pages.len() as u32, 0, 0)).to_vec();
+    said.extend(pages.iter().flat_map(|page| page.to_le_bytes()));
+    with.write_all(&said)
+}
+
+/// Tells the other server that pages of its own are not here any more, and what those are now that `changed`; it says when
+/// it knows.
+pub fn give_back(with: &TcpStream, changed: &Piece, same: &[u32]) -> io::Result<()> {
+    let counts = Run {
+        step: same.len() as i32,
+        ..Run::new(changed.pages.len() as u32, 0, 0)
+    };
+    let mut head = ask(GONE, counts).to_vec();
+    let pages = changed.pages.iter().chain(same);
+    head.extend(pages.flat_map(|page| page.to_le_bytes()));
+    let said = &mut [IoSlice::new(&head), IoSlice::new(&changed.contents)];
+    write_all(with, said)
+}
+
 /// The next that the other server asks.
 pub fn asked(mut from: &TcpStream) -> anyhow::Result<Asked> {
-    let mut request = [0; 16];
+    let mut request = [0; ASKED];
     from.read_exact(&mut request)
         .context("the other server is gone")?;
     let mut words = In(&request);
     let kind = words.word()?;
     let run = Run {
         first: words.word()?,
-        count: words.word()?,
         step: words.word()?.cast_signed(),
+        which: u128::from(words.long()?) | u128::from(words.long()?) << 64,
     };
     let new = match kind {
         GIVE => false,
         GIVE_NEW => true,
         HAVE | HAVE_TOO => {
-            let piece = receive_pages(from, run.count as usize)?;
+            let piece = receive_pages(from, run.first as usize)?;
             let both = kind == HAVE_TOO;
             return Ok(Asked::Have { piece, both });
         }
+        BACK => {
+            let pages = receive_numbers(from, run.first as usize)?;
+            return Ok(Asked::Back { pages });
+        }
+        GONE => {
+            let (changed, same) = (run.first as usize, run.step as usize);
+            let mut pages = receive_numbers(from, changed.saturating_add(same))?;
+            let same = pages.split_off(changed);
+            let mut contents = Contents::new(changed);
+            from.read_exact(&mut contents)?;
+            let changed = Piece { pages, contents };
+            return Ok(Asked::Gone { changed, same });
+        }
         other => anyhow::bail!("the other server asks for something unknown ({other})"),
     };
-    anyhow::ensure!(
-        (1..=pages::MOST).contains(&run.count),
-        "the other server asks for {} pages at once",
-        run.count
-    );
+    anyhow::ensure!(run.which & 1 != 0, "the other server asks for no page");
     Ok(Asked::Give { run, new })
 }
 
@@ -579,9 +620,8 @@ mod tests {
     fn what_is_asked_of_the_memory_is_heard_as_it_was_asked() {
         let (one, other) = cable();
         let run = Run {
-            first: 70,
-            count: 2,
-            step: -3,
+            which: 1 | 1 << 127,
+            ..Run::new(700, 1, -3)
         };
         let hears = std::thread::spawn(move || {
             match asked(&other).unwrap() {
@@ -597,6 +637,19 @@ mod tests {
                 assert_eq!(both, sent);
                 answer(&other, &[]).unwrap();
             }
+            match asked(&other).unwrap() {
+                Asked::Back { pages } => assert_eq!(pages, [9, 4, 1 << 30]),
+                other => panic!("{other:?}"),
+            }
+            answer(&other, &[]).unwrap();
+            match asked(&other).unwrap() {
+                Asked::Gone { changed, same } => {
+                    assert_eq!((&changed.pages[..], changed.contents[5]), (&[3][..], 9));
+                    assert_eq!(same, [8, 6]);
+                }
+                other => panic!("{other:?}"),
+            }
+            answer(&other, &[]).unwrap();
             assert!(asked(&other).is_err());
         });
         let mut into = Contents::new(2);
@@ -612,8 +665,12 @@ mod tests {
             give_away(&one, &piece, both).unwrap();
             assert_eq!(answered(&one, &mut into).unwrap(), 0);
         }
-        let count = pages::MOST + 1;
-        let _ = ask_for(&one, Run { count, ..run }, false);
+        take_back(&one, &[9, 4, 1 << 30]).unwrap();
+        assert_eq!(answered(&one, &mut into).unwrap(), 0);
+        give_back(&one, &piece, &[8, 6]).unwrap();
+        assert_eq!(answered(&one, &mut into).unwrap(), 0);
+        // The first is always one of them.
+        let _ = ask_for(&one, Run { which: 2, ..run }, false);
         hears.join().unwrap();
     }
 

@@ -23,7 +23,10 @@ use super::hunger::{Hunger, Verdict};
 use super::keeper::{Contents, Keeper, PIECE, Piece};
 use super::link::{self, Asked, Came, In, Link, Out, now};
 use super::lock;
-use super::pages::{Changes, Choice, DISK, Fault, HOME, Heard, MOST, PAGE, Pages, Place, Run};
+use super::pages::{
+    AT_ONCE, BACK_AT_ONCE, Changes, Choice, DISK, Fault, HOME, Hand, Heard, MOST, PAGE, Pages,
+    Place, Run,
+};
 use crate::vm::Ending;
 use crate::vm::vcpu::{Paused, Processors, Threads};
 
@@ -35,6 +38,12 @@ const FIRST_COST: f64 = 0.005;
 const STUCK: f64 = 0.005;
 /// How many of the disk's pages a server that lends is given at once.
 const FILLS: usize = 128;
+/// So many pages in a row were brought for somebody who goes through memory: it is not worth keeping them.
+const THROUGH: u32 = 16;
+/// How long pages that were needed wait for others, to be seen to together.
+const GATHERS: Duration = Duration::from_millis(10);
+/// Guests go back while the processors run once there are so many times as many as are kept.
+const MANY: f64 = 1.25;
 
 /// What the machine asked of a device while its processors were away from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +133,10 @@ pub struct Counts {
     pub lost: AtomicU64,
     pub back: AtomicU64,
     pub filled: AtomicU64,
+    /// How many pages came home for good.
+    pub home: AtomicU64,
+    /// How long the processors were here, all their stays that are over.
+    pub stayed_us: AtomicU64,
 }
 
 fn count(counter: &AtomicU64, more: u64) {
@@ -278,6 +291,14 @@ impl From<std::io::Error> for Trouble {
     }
 }
 
+/// What the machine's processors needed at its home just now of other places', not for the first time, and how long ago
+/// before; and whether there is more of these here than is kept.
+#[derive(Default)]
+pub struct Needed {
+    pages: Vec<(Place, Run, Duration)>,
+    many: bool,
+}
+
 /// One server's part of the machine.
 pub struct Side {
     pub me: Place,
@@ -299,6 +320,9 @@ pub struct Side {
     /// Held while a page is seen to: none is taken or brought once the processors are away.
     pub serving: Mutex<()>,
     pub hunger: Mutex<Hunger>,
+    /// At home, what of other places' its processors need there.
+    pub needed: Mutex<Needed>,
+    pub needs: Condvar,
     pub counts: Counts,
     pub endings: UnboundedSender<Ending>,
     /// Where each crossing is written down, when that is asked for.
@@ -363,7 +387,7 @@ impl Side {
             let mut state = lock(&self.state);
             std::mem::replace(&mut state.place, Where::Ended)
         };
-        self.changed.notify_all();
+        self.is_over();
         if was != Where::Ended {
             tracing::error!(
                 error = format!("{error:#}"),
@@ -516,6 +540,9 @@ impl Side {
     fn is_full(&self) {
         if let Some(place) = self.pages.full() {
             self.ask_to_go(Why::Full(place));
+        } else if self.me == HOME && self.pages.fuller(MANY).is_some() {
+            lock(&self.needed).many = true;
+            self.needs.notify_one();
         }
     }
 
@@ -611,12 +638,151 @@ impl Side {
             "{began:.4} bring {} from={from} page={:x} count={} step={} processor={processor} ms={:.2}",
             self.name(),
             run.first,
-            run.count,
+            run.count(),
             run.step,
             (now() - began) * 1e3
         ));
-        count(&self.counts.brought, u64::from(run.count));
+        count(&self.counts.brought, u64::from(run.count()));
+        let through = run.step == 1 && run.length() >= THROUGH;
+        if self.me == HOME
+            && processor
+            && !through
+            && let Some(ago) = self.pages.needed(run)
+        {
+            lock(&self.needed).pages.push((from, run, ago));
+            self.needs.notify_one();
+        }
         Ok(())
+    }
+
+    /// Keeps at the machine's home what its processors use there, until the machine ends.
+    pub fn tends(&self) -> anyhow::Result<()> {
+        if !self.pages.exchanges() || std::env::var_os("VIRTAX_PORTAGE_STAYS").is_some() {
+            return Ok(());
+        }
+        let mut hand = match Hand::new(&self.pages) {
+            Ok(hand) => hand,
+            Err(error) => {
+                tracing::warn!(%error, "this host does not say what a machine uses: it stays where it is");
+                return Ok(());
+            }
+        };
+        while let Some(Needed { mut pages, many }) = self.needed() {
+            pages.retain(|(.., ago)| hand.better(*ago));
+            pages.sort_unstable_by_key(|(of, ..)| *of);
+            for its in pages.chunk_by(|one, next| one.0 == next.0) {
+                let pages = its.iter().flat_map(|(_, run, _)| run.pages());
+                for some in pages.collect::<Vec<_>>().chunks(AT_ONCE) {
+                    if let Err(trouble) = self.exchange(its[0].0, some, &mut hand) {
+                        self.bear(trouble)?;
+                    }
+                }
+            }
+            while many && let Some(place) = self.pages.fuller(1.0) {
+                match self.returns(place) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(trouble) => self.bear(trouble)?,
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Waits for pages that were needed, some at once if they come soon after each other, or for too many that are here;
+    /// none once the machine ended.
+    fn needed(&self) -> Option<Needed> {
+        let few = |needed: &mut Needed| needed.pages.len() < AT_ONCE && !self.ended();
+        let none = |needed: &mut Needed| needed.pages.is_empty() && !needed.many && !self.ended();
+        let needed = self.needs.wait_while(lock(&self.needed), none);
+        let needed = needed.unwrap_or_else(PoisonError::into_inner);
+        let needed = self.needs.wait_timeout_while(needed, GATHERS, few);
+        let mut needed = needed.unwrap_or_else(PoisonError::into_inner).0;
+        let needed = std::mem::take(&mut *needed);
+        (!self.ended()).then_some(needed)
+    }
+
+    /// The line to the server `place`, or none for the disk, when what lies there and here may change places now: the
+    /// processors are here, and nothing wants them to stand still. The crossing's lock is held.
+    fn may_move(&self, place: Place) -> Option<Option<Arc<Line>>> {
+        let here = {
+            let state = lock(&self.state);
+            state.place == Where::Here && state.held == 0
+        };
+        let line = self.line(place);
+        (here && (line.is_some() || place == DISK)).then_some(line)
+    }
+
+    /// Has `pages`, `place`'s that are here, be the home's own, and gives `place` as many that nothing used for long.
+    fn exchange(&self, place: Place, pages: &[u32], hand: &mut Hand) -> Result<(), Trouble> {
+        let wants = pages.len().saturating_sub(self.pages.spare());
+        let mut unused = hand.finds(&self.pages, wants)?;
+        if let Some(keeper) = &self.keeper {
+            keeper.catches_up();
+        }
+        let _crossing = lock(&self.crossing);
+        let Some(line) = self.may_move(place) else {
+            return Ok(());
+        };
+        let mut comes = self.pages.guests(place, pages);
+        unused.truncate(comes.len().saturating_sub(self.pages.spare()));
+        if !unused.is_empty() {
+            let piece = self.pages.shut(&unused)?;
+            // Nobody makes one of them anew who looked before that.
+            drop(lock(&self.serving));
+            if let Some(line) = &line {
+                let given = line.asks(None, |with| link::give_away(with, &piece, false));
+                given.inspect_err(|_| self.pages.stay(&piece.pages))?;
+            }
+            let goes = piece.pages.clone();
+            if let Some(keeper) = &self.keeper {
+                keeper.keep(vec![piece]);
+            }
+            self.pages.go(place, &goes);
+        }
+        comes.truncate(self.pages.spare());
+        if comes.is_empty() {
+            return Ok(());
+        }
+        self.pages.adopt(place, &comes);
+        if let Some(line) = &line {
+            line.asks(None, |with| link::take_back(with, &comes))?;
+        }
+        count(&self.counts.home, comes.len() as u64);
+        Ok(())
+    }
+
+    /// Has some of the pages of `place`'s that are here be there alone again, when these are too many. False when they are
+    /// not, or cannot go now.
+    fn returns(&self, place: Place) -> Result<bool, Trouble> {
+        if let Some(keeper) = &self.keeper {
+            keeper.catches_up();
+        }
+        let _crossing = lock(&self.crossing);
+        let Some(line) = self.may_move(place) else {
+            return Ok(false);
+        };
+        let pages = self.pages.leaving(place, BACK_AT_ONCE);
+        if pages.is_empty() {
+            return Ok(false);
+        }
+        // Whoever holds a machine that ends just now is told by itself.
+        let _ = self.processors.pause();
+        let shut = self.pages.shut_guests(&pages);
+        self.processors.resume();
+        shut?;
+        let [changed, same, unkept] = self.pages.changed_guests(place, &pages);
+        if let Some(line) = &line {
+            let changed = Piece::of(&changed, &self.pages.pieces(&changed));
+            let told = line.asks(None, |with| link::give_back(with, &changed, &same));
+            told.inspect_err(|_| self.pages.stay(&pages))?;
+            count(&self.counts.moved, changed.contents.len() as u64);
+        }
+        if let Some(keeper) = &self.keeper {
+            keeper.keep(vec![Piece::of(&unkept, &self.pages.pieces(&unkept))]);
+        }
+        self.pages.went_back(place, &pages);
+        Ok(true)
     }
 
     /// Takes in what the server of `line` answers, until it is gone.
@@ -647,7 +813,7 @@ impl Side {
         // It stays among what is owed until the pages are here.
         let asking = lock(&line.owed).answers.front().copied();
         match asking {
-            Some(Some(asking)) if asking.run.count as usize == pages => {
+            Some(Some(asking)) if asking.run.count() as usize == pages => {
                 self.put(line.with, asking, &contents[..pages * PAGE])?;
                 count(&self.counts.moved, (pages * PAGE) as u64);
                 if let Some(thread) = asking.thread {
@@ -685,11 +851,23 @@ impl Side {
                         .give(line.with, run, &mut contents)
                         .map_err(|error| line.lost(error))?;
                     link::answer(&line.link.give, &contents).map_err(|error| line.lost(error))?;
-                    count(&self.counts.given, u64::from(run.count));
+                    count(&self.counts.given, u64::from(run.count()));
                 }
                 Asked::Have { piece, both } => {
                     self.pages
                         .filled(line.with, &piece.pages, &piece.contents, both)
+                        .map_err(|error| line.lost(error))?;
+                    link::answer(&line.link.give, &[]).map_err(|error| line.lost(error))?;
+                }
+                Asked::Gone { changed, same } => {
+                    self.pages
+                        .back(line.with, &changed, &same)
+                        .map_err(|error| line.lost(error))?;
+                    link::answer(&line.link.give, &[]).map_err(|error| line.lost(error))?;
+                }
+                Asked::Back { pages } => {
+                    self.pages
+                        .returned(line.with, &pages)
                         .map_err(|error| line.lost(error))?;
                     link::answer(&line.link.give, &[]).map_err(|error| line.lost(error))?;
                 }
@@ -733,6 +911,7 @@ impl Side {
         let kept = keeper.kept();
         let contents = keeper.read_all(&pages)?;
         let piece = Piece { pages, contents };
+        let _crossing = lock(&self.crossing);
         let _serving = lock(&self.serving);
         // Processors that are there may be asking for one of them, and what came back to the disk meanwhile is newer.
         let there = lock(&self.state).place == Where::There(line.with);
@@ -746,6 +925,7 @@ impl Side {
     /// Gives it some of those that are here, too, as they are now: they stay, and are that server's. False when there
     /// are none, or it cannot have them now.
     pub fn fill_here(&self, line: &Arc<Line>) -> Result<bool, Trouble> {
+        let _crossing = lock(&self.crossing);
         let _serving = lock(&self.serving);
         if lock(&self.state).place == Where::There(line.with) {
             return Ok(false);
@@ -837,7 +1017,7 @@ impl Side {
         if self.processors.pause() == Paused::Ended {
             // The machine switched itself off, or a processor of it failed: whoever holds it is told already.
             lock(&self.state).place = Where::Ended;
-            self.changed.notify_all();
+            self.is_over();
             return Ok(());
         }
         let stopped = now();
@@ -873,6 +1053,7 @@ impl Side {
         // From here on nothing on this server touches the machine's memory, and no page of it is brought any more, once
         // those are here that were asked for.
         count(&self.counts.left, 1);
+        count(&self.counts.stayed_us, ((began - since) * 1e6) as u64);
         count(&line.went, 1);
         {
             let mut state = lock(&self.state);
@@ -890,7 +1071,7 @@ impl Side {
         let sent = self.send(&line, &changes, &carried, (began, time.read()));
         let sent_at = now();
         // Gone or not, that server has these for its own now, or the disk.
-        self.pages.forget(to, &changes.dropped);
+        self.pages.forget(&changes.dropped);
         self.beside.heard()?;
         let (own, bytes) = sent.map_err(|error| line.lost(error))?;
         let both = self.pages.counts();
@@ -937,7 +1118,7 @@ impl Side {
             let _serving = lock(&self.serving);
             let changes = self.pages.leave(DISK);
             self.keeps(&changes);
-            self.pages.forget(DISK, &changes.dropped);
+            self.pages.forget(&changes.dropped);
             self.pages.seal(DISK);
         }
         lock(&self.state).place = Where::Here;
@@ -1190,7 +1371,14 @@ impl Side {
     /// Has the machine end here.
     pub fn end(&self) {
         lock(&self.state).place = Where::Ended;
+        self.is_over();
+    }
+
+    /// Whoever waits here for the machine to do something sees that it ended.
+    fn is_over(&self) {
         self.changed.notify_all();
+        drop(lock(&self.needed));
+        self.needs.notify_all();
     }
 }
 
@@ -1261,7 +1449,10 @@ pub fn spawn(
             }
         })?
     };
-    lock(&side.running).push(running);
+    let mut runs = lock(&side.running);
+    // One that has ended keeps its stack until nobody holds it any more.
+    runs.retain(|one| !one.is_finished());
+    runs.push(running);
     Ok(())
 }
 

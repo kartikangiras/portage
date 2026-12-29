@@ -35,9 +35,9 @@ use crate::vm::vcpu::{Buses, Gate, Processors, Wanted};
 use crate::vm::{Ending, arch, memory};
 
 /// How long the processors stay here at most before what they wrote goes home, in seconds, when the home keeps it; and
-/// how often it is looked how much that is.
+/// how often it is looked how much that is, at most and at least.
 const STAYS: f64 = 2.0;
-const LOOKS: f64 = 0.02;
+const LOOKS: (f64, f64) = (0.003, 0.02);
 /// How long the machine's home may say nothing before it is taken for gone.
 const SILENCE: Duration = Duration::from_secs(5);
 
@@ -335,6 +335,8 @@ fn one(cross: TcpStream, listener: &TcpListener, most: u64, key: Key) -> anyhow:
         crossing: Mutex::new(()),
         serving: Mutex::new(()),
         hunger: Mutex::default(),
+        needed: Mutex::default(),
+        needs: Condvar::new(),
         counts: Counts::default(),
         trace: side::trace(),
         endings,
@@ -387,19 +389,30 @@ fn one(cross: TcpStream, listener: &TcpListener, most: u64, key: Key) -> anyhow:
 
 /// Has the processors go home when they were here for long, or wrote so much that is nowhere else, `behind` bytes.
 fn due(side: &Side, log: &Log, behind: u64) -> anyhow::Result<()> {
-    while side.lives(LOOKS) {
-        let here = {
-            let state = lock(&side.state);
-            (state.place == Where::Here).then_some(state.since)
+    loop {
+        let since = {
+            let mut state = lock(&side.state);
+            loop {
+                match state.place {
+                    Where::Here => break state.since,
+                    Where::Ended => return Ok(()),
+                    _ => state = side.wait(state),
+                }
+            }
         };
-        let Some(since) = here else {
-            continue;
-        };
-        if now() - since > STAYS || log.pages()? * PAGE as u64 > behind {
+        let (stayed, wrote) = (now() - since, log.pages()? * PAGE as u64);
+        if stayed > STAYS || wrote > behind {
             side.ask_to_go(Why::Due);
         }
+        // As quickly as they wrote so far, they will have written that much then, at half of the way there.
+        let left = match wrote {
+            0 => stayed,
+            _ => stayed * behind.saturating_sub(wrote) as f64 / wrote as f64 / 2.0,
+        };
+        if !side.lives(left.clamp(LOOKS.0, LOOKS.1)) {
+            return Ok(());
+        }
     }
-    Ok(())
 }
 
 /// Hears the machine's home call the processors, ask what time it is here, or say that the machine has ended.

@@ -27,6 +27,8 @@ use super::pages::{PAGE, Run};
 pub const PIECE: usize = 2048;
 /// How much may wait to be written before whoever has more waits itself: so many pieces.
 const WAITING: usize = 8;
+/// So many pages have memory of their own from the host and give it back to it: the rest comes from what this process has.
+const LARGE: usize = 256;
 /// How many threads write the pages of one piece that do not lie together.
 const HANDS: usize = 8;
 
@@ -49,8 +51,24 @@ impl Contents {
 
     pub fn new(pages: usize) -> Self {
         let layout = Self::layout(pages);
-        // SAFETY: the layout's size is not zero.
-        let at = unsafe { alloc_zeroed(layout) };
+        let at = match pages >= LARGE {
+            // SAFETY: the layout's size is not zero.
+            false => unsafe { alloc_zeroed(layout) },
+            // SAFETY: a new private mapping at an address the kernel chooses.
+            true => match unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    layout.size(),
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_POPULATE,
+                    -1,
+                    0,
+                )
+            } {
+                libc::MAP_FAILED => std::ptr::null_mut(),
+                at => at.cast(),
+            },
+        };
         match NonNull::new(at) {
             Some(at) => Self { at, pages },
             None => handle_alloc_error(layout),
@@ -60,8 +78,14 @@ impl Contents {
 
 impl Drop for Contents {
     fn drop(&mut self) {
-        // SAFETY: it was allocated with this layout, and nothing else has it.
-        unsafe { dealloc(self.at.as_ptr(), Self::layout(self.pages)) };
+        let layout = Self::layout(self.pages);
+        // SAFETY: it was allocated with this layout, or mapped with its size, and nothing else has it.
+        unsafe {
+            match self.pages >= LARGE {
+                false => dealloc(self.at.as_ptr(), layout),
+                true => _ = libc::munmap(self.at.as_ptr().cast(), layout.size()),
+            }
+        }
     }
 }
 
@@ -193,6 +217,13 @@ impl Keeper {
         }
         self.shared.changed.notify_all();
         let waits = |queue: &mut Queue| queue.pieces.len() > WAITING && queue.broken.is_none();
+        drop(self.shared.changed.wait_while(queue, waits));
+    }
+
+    /// Waits until little waits to be written, so that whoever has some more does not wait with it.
+    pub fn catches_up(&self) {
+        let queue = lock(&self.shared.queue);
+        let waits = |queue: &mut Queue| queue.pieces.len() > WAITING / 2 && queue.broken.is_none();
         drop(self.shared.changed.wait_while(queue, waits));
     }
 
@@ -362,11 +393,7 @@ mod tests {
     use super::*;
 
     fn run(first: u32, count: u32) -> Run {
-        Run {
-            first,
-            count,
-            step: 1,
-        }
+        Run::new(first, count, 1)
     }
 
     /// Pages that are all `byte`.

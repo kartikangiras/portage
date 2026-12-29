@@ -1,0 +1,559 @@
+//! What the machine uses is kept at its home, and what it does not use is had by the servers that lend.
+//!
+//! A page of another place's that a processor needed here again and again becomes the home's own, and a page of the home's
+//! that nothing used for much longer than that goes to that place in exchange: neither has more or less than before. So it
+//! does not matter where the machine touched its memory first. What it uses comes home, page by page, while it runs. What it
+//! needed once stays that place's, and goes back when there are too many of these, while the machine runs, too.
+//!
+//! What nothing used for long is found by going round: chunk by chunk, this process's own tables of the machine's memory are
+//! emptied. The memory stays where it is, and the host fills the tables in again as the machine reaches for it, within a
+//! microsecond or two and without telling anybody. What is not in them a round later was not used since.
+
+use std::fs::File;
+use std::io;
+use std::os::unix::fs::FileExt;
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::vm::portage::keeper::Piece;
+
+/// How many pages change places at once, and how many go back at once.
+pub const AT_ONCE: usize = 64;
+pub const BACK_AT_ONCE: usize = 512;
+/// How long nothing may have used a page before it may go, at least.
+const REST: Duration = Duration::from_secs(2);
+/// How many chunks are looked at at most for one exchange: more is done the next time.
+const LOOKS: usize = 32;
+/// What a page's word in the host's tables says of it: that it is there.
+const THERE: u64 = 1 << 63;
+
+/// Goes round the home's own memory.
+pub struct Hand {
+    /// The tables of this process, as the host shows them: a word for each page.
+    tables: File,
+    /// The chunk that comes next, and when each one's tables were emptied.
+    chunk: u32,
+    emptied: Vec<Option<Instant>>,
+    /// What was found and has not gone yet, and since when nothing used it.
+    found: Vec<u32>,
+    since: Instant,
+}
+
+impl Hand {
+    pub fn new(pages: &Pages) -> io::Result<Self> {
+        Ok(Self {
+            tables: File::open("/proc/self/pagemap")?,
+            chunk: 0,
+            emptied: vec![None; pages.total.div_ceil(PER_CHUNK) as usize],
+            found: Vec::new(),
+            since: Instant::now(),
+        })
+    }
+
+    /// Whether a page that was needed `ago` too had better be at home than what would go for it: nothing used that for
+    /// much longer. As long as that is not known, whatever is needed has it looked for.
+    pub fn better(&self, ago: Duration) -> bool {
+        let since = match self.found.is_empty() {
+            true => self.emptied[self.chunk as usize],
+            false => Some(self.since),
+        };
+        since.is_none_or(|since| ago * 2 < since.elapsed())
+    }
+
+    /// Pages of the home's own that nothing used for long, at most `most` of them and as many as are found soon, sorted.
+    pub fn finds(&mut self, pages: &Pages, most: usize) -> io::Result<Vec<u32>> {
+        let mut unused = Vec::new();
+        for _ in 0..LOOKS {
+            let next = self.found.len().min(most - unused.len());
+            let next = self.found.drain(..next).collect::<Vec<_>>();
+            // One that was used since it was found stays.
+            unused.extend(self.unused(pages, &next)?);
+            if unused.len() == most {
+                break;
+            }
+            if self.found.is_empty() && !self.goes_on(pages)? {
+                break;
+            }
+        }
+        unused.sort_unstable();
+        Ok(unused)
+    }
+
+    /// Looks at the next chunk, and empties its tables. False when it is too early for that: they were just emptied.
+    fn goes_on(&mut self, pages: &Pages) -> io::Result<bool> {
+        let chunk = self.chunk;
+        let emptied = &mut self.emptied[chunk as usize];
+        if emptied.is_some_and(|at| at.elapsed() < REST) {
+            return Ok(false);
+        }
+        let was = emptied.replace(Instant::now());
+        self.chunk = (chunk + 1) % self.emptied.len() as u32;
+        let own = pages.own(chunk);
+        if own.is_empty() {
+            return Ok(true);
+        }
+        if let Some(was) = was {
+            (self.found, self.since) = (self.unused(pages, &own)?, was);
+        }
+        pages.empties(chunk)?;
+        Ok(true)
+    }
+
+    /// Those of `of` that are not in this process's tables: nothing used them since these were emptied. Those that have
+    /// no memory either, for nothing was ever written into them, are not among them: they take none.
+    fn unused(&self, pages: &Pages, of: &[u32]) -> io::Result<Vec<u32>> {
+        let mut unused = Vec::new();
+        for run in of.chunk_by(|page, next| *next == page + 1 && next % PER_CHUNK != 0) {
+            let [at, size] = pages.host(run[0], run.len() as u32);
+            let count = size as usize / PAGE;
+            let mut words = vec![0; count * 8];
+            self.tables
+                .read_exact_at(&mut words, at / PAGE as u64 * 8)?;
+            let mut held = vec![0u8; count];
+            // SAFETY: the pages lie inside the mapping, and the vector has a byte for each.
+            let done = unsafe {
+                libc::mincore(
+                    pages.plain.page(run[0]).cast(),
+                    size as usize,
+                    held.as_mut_ptr(),
+                )
+            };
+            if done != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let words = words.as_chunks::<8>().0.iter();
+            let words = words.map(|word| u64::from_ne_bytes(*word));
+            for ((page, word), held) in run.iter().zip(words).zip(held) {
+                if word & THERE == 0 && held & 1 != 0 {
+                    unused.push(*page);
+                }
+            }
+        }
+        Ok(unused)
+    }
+}
+
+impl Pages {
+    /// Whether pages can change places here while the machine runs: the host has to tell of writes for that.
+    pub fn exchanges(&self) -> bool {
+        self.seals
+    }
+
+    /// The pages of `chunk` that are this server's, and are nowhere else.
+    fn own(&self, chunk: u32) -> Vec<u32> {
+        let table = lock(&self.table);
+        let first = chunk * PER_CHUNK;
+        let pages = first..(first + PER_CHUNK).min(self.total);
+        pages.filter(|page| table.alone(*page)).collect()
+    }
+
+    /// Empties this process's tables of `chunk`: the memory stays, and the host fills them in again for whatever is used.
+    /// From here on it is told what is missing there, and what is written into if that is asked for.
+    fn empties(&self, chunk: u32) -> io::Result<()> {
+        self.watches(&mut lock(&self.table), chunk, MISSING | WRITES)?;
+        self.unmaps(chunk * PER_CHUNK, PER_CHUNK)
+    }
+
+    fn unmaps(&self, first: u32, count: u32) -> io::Result<()> {
+        let [at, size] = self.host(first, count);
+        // SAFETY: the pages lie inside a mapping of a file: they are read from there again.
+        match unsafe { libc::madvise(at as *mut _, size as usize, libc::MADV_DONTNEED) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    /// The pages of `run` are needed here now: how long ago the first of them was, too, if ever.
+    pub fn needed(&self, run: Run) -> Option<Duration> {
+        let mut table = lock(&self.table);
+        // From one on, for none is never.
+        let now = self.began.elapsed().as_millis() as u32 | 1;
+        let mut ago = None;
+        for page in run.pages() {
+            let was = std::mem::replace(&mut table.needed[page as usize], now);
+            if page == run.first && was != 0 {
+                ago = Some(Duration::from_millis(now.wrapping_sub(was).into()));
+            }
+        }
+        ago
+    }
+
+    /// How many more pages this server has room for as its own.
+    pub fn spare(&self) -> usize {
+        let table = lock(&self.table);
+        let me = usize::from(self.me);
+        table.room[me].saturating_sub(table.held[me]) as usize
+    }
+
+    /// Has `pages`, which nothing used for long, stay as they are from here on: whoever writes into one waits until
+    /// [`Pages::go`] or [`Pages::stay`]. What they are, but for those that are not this server's alone any more.
+    pub fn shut(&self, pages: &[u32]) -> io::Result<Piece> {
+        let Some(fd) = self.fd() else {
+            return Ok(Piece::of(&[], &[]));
+        };
+        let pages: Vec<u32> = {
+            let mut table = lock(&self.table);
+            let pages = pages.iter().copied().filter(|page| table.alone(*page));
+            let pages: Vec<u32> = pages.collect();
+            for page in &pages {
+                self.watches(&mut table, page / PER_CHUNK, MISSING | WRITES)?;
+            }
+            table.going.extend(&pages);
+            pages
+        };
+        for run in pages.chunk_by(|page, next| *next == page + 1) {
+            let [at, size] = self.host(run[0], run.len() as u32);
+            if let Err(error) = order(fd, UFFDIO_WRITEPROTECT, &mut [at, size, SEAL]) {
+                self.stay(&pages);
+                return Err(error);
+            }
+        }
+        Ok(Piece::of(&pages, &self.pieces(&pages)))
+    }
+
+    /// `pages`, which are shut, are the place `to`'s from now on, which has them, and here no longer.
+    pub fn go(&self, to: Place, pages: &[u32]) {
+        {
+            let mut table = lock(&self.table);
+            for page in pages {
+                table.gives(*page, to);
+            }
+        }
+        self.forget(pages);
+        self.stay(pages);
+    }
+
+    /// Whoever waits to write into one of `pages`, which are shut, goes on.
+    pub fn stay(&self, pages: &[u32]) {
+        {
+            let mut table = lock(&self.table);
+            for page in pages {
+                table.going.remove(page);
+            }
+        }
+        for run in pages.chunk_by(|page, next| *next == page + 1) {
+            self.unseals(run[0], run.len() as u32);
+        }
+    }
+
+    /// Those of `pages` that are the place `of`'s, are here too, and are at no third place, each once.
+    pub fn guests(&self, of: Place, pages: &[u32]) -> Vec<u32> {
+        let table = lock(&self.table);
+        let Some(share) = table.share(of) else {
+            return Vec::new();
+        };
+        let guest = |page: &u32| {
+            let mut others = table.shares.iter().enumerate();
+            table.owner.get(*page as usize) == Some(&of)
+                && table.shares[share].has(*page)
+                && !others.any(|(at, other)| at != share && other.has(*page))
+        };
+        let mut guests: Vec<u32> = pages.iter().copied().filter(guest).collect();
+        guests.sort_unstable();
+        guests.dedup();
+        guests
+    }
+
+    /// Those of the guests from the place `of` that are the first to go back, when more are here than are kept: at most
+    /// `most` of them, sorted.
+    pub fn leaving(&self, of: Place, most: usize) -> Vec<u32> {
+        let table = lock(&self.table);
+        let Some(at) = table.share(of) else {
+            return Vec::new();
+        };
+        let share = &table.shares[at];
+        let over = share.guests[0].saturating_sub(self.most(&table) as usize);
+        let over = over.min(most);
+        let goes = |page: u32| {
+            let mut others = table.shares.iter().enumerate();
+            table.owner[page as usize] == of
+                && !table.going.contains(&page)
+                && !others.any(|(other, share)| other != at && share.has(page))
+        };
+        let guests = share.both.iter().filter(|both| goes(both.page));
+        let mut order: Vec<(u64, u32)> = guests.map(|both| (both.until, both.page)).collect();
+        if 0 < over && over < order.len() {
+            order.select_nth_unstable(over - 1);
+        }
+        order.truncate(over);
+        let mut pages: Vec<u32> = order.into_iter().map(|(_, page)| page).collect();
+        pages.sort_unstable();
+        pages
+    }
+
+    /// Has the guests `pages` stay as they are from here on, as [`Pages::shut`] does, and takes them out of this process's
+    /// tables. The processors stand still meanwhile: each of them would have to be told of each page otherwise.
+    pub fn shut_guests(&self, pages: &[u32]) -> io::Result<()> {
+        let Some(fd) = self.fd() else {
+            return Ok(());
+        };
+        {
+            let mut table = lock(&self.table);
+            for page in pages {
+                self.watches(&mut table, page / PER_CHUNK, MISSING | WRITES)?;
+            }
+            table.going.extend(pages);
+        }
+        for run in pages.chunk_by(|page, next| *next == page + 1) {
+            let (first, count) = (run[0], run.len() as u32);
+            let [at, size] = self.host(first, count);
+            let sealed = order(fd, UFFDIO_WRITEPROTECT, &mut [at, size, SEAL]);
+            if let Err(error) = sealed.and_then(|()| self.unmaps(first, count)) {
+                self.stay(pages);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// Of `pages`, guests from `of` that are shut: those that are otherwise here than there, those that are not, and those
+    /// that the home's disk does not have as they are.
+    pub fn changed_guests(&self, of: Place, pages: &[u32]) -> [Vec<u32>; 3] {
+        let mut table = lock(&self.table);
+        let table = &mut *table;
+        let Some(share) = table.share(of) else {
+            return Default::default();
+        };
+        let was = |page: u32| table.shares[share].was(page);
+        let differs = |page: &&u32| {
+            // SAFETY: whole pages, of the machine's memory and of what is kept of it, which nothing writes into now.
+            was(**page).is_some_and(|was| unsafe {
+                *self.plain.page(**page).cast::<[u8; PAGE]>() != *was.cast::<[u8; PAGE]>()
+            })
+        };
+        let (changed, same): (Vec<u32>, Vec<u32>) = pages.iter().partition(differs);
+        for page in &changed {
+            table.stale[*page as usize] = true;
+        }
+        let unkept = pages.iter().copied();
+        let unkept = unkept.filter(|page| std::mem::take(&mut table.stale[*page as usize]));
+        let unkept = unkept.collect();
+        [changed, same, unkept]
+    }
+
+    /// The guests `pages`, from `of` and shut, are here no longer.
+    pub fn went_back(&self, of: Place, pages: &[u32]) {
+        {
+            let mut table = lock(&self.table);
+            let time = table.time() as u32;
+            if let Some(share) = table.share(of) {
+                for page in pages {
+                    table.remove(share, *page);
+                    table.went[*page as usize] = time;
+                }
+            }
+        }
+        self.forget(pages);
+        self.stay(pages);
+    }
+
+    /// Pages of this server's own that were at `home` too are not any more: those that `changed` there, as they are now,
+    /// and those that are the `same`.
+    pub fn back(&self, home: Place, changed: &Piece, same: &[u32]) -> anyhow::Result<()> {
+        let mut table = lock(&self.table);
+        let table = &mut *table;
+        let share = table.share(home).context("a stranger gives pages back")?;
+        for &page in changed.pages.iter().chain(same) {
+            anyhow::ensure!(
+                table.owner.get(page as usize) == Some(&self.me) && table.shares[share].has(page),
+                "the page {page:#x} came back, and was not away"
+            );
+            table.remove(share, page);
+        }
+        for (page, contents) in changed
+            .pages
+            .iter()
+            .zip(changed.contents.as_chunks::<PAGE>().0)
+        {
+            // SAFETY: a whole page of the machine's memory, which no processor touches while they are at home.
+            unsafe {
+                std::ptr::copy_nonoverlapping(contents.as_ptr(), self.plain.page(*page), PAGE);
+            }
+        }
+        Ok(())
+    }
+
+    /// `pages`, guests here of the place `of`, are this server's own from now on.
+    pub fn adopt(&self, of: Place, pages: &[u32]) {
+        let mut sealed = Vec::new();
+        {
+            let mut table = lock(&self.table);
+            let table = &mut *table;
+            let Some(share) = table.share(of) else {
+                return;
+            };
+            for &page in pages {
+                if table.shares[share].seals(page) {
+                    sealed.push(page);
+                }
+                table.remove(share, page);
+                table.gives(page, self.me);
+                table.stale[page as usize] = false;
+            }
+        }
+        for page in sealed {
+            self.unseals(page, 1);
+        }
+    }
+
+    /// `pages`, this server's until now, are the machine's home's own again.
+    pub fn returned(&self, home: Place, pages: &[u32]) -> anyhow::Result<()> {
+        {
+            let mut table = lock(&self.table);
+            let table = &mut *table;
+            let share = table.share(home).context("a stranger takes pages")?;
+            for &page in pages {
+                let whose = table.owner.get(page as usize);
+                anyhow::ensure!(
+                    whose == Some(&self.me),
+                    "the page {page:#x} was taken, and is not this server's"
+                );
+                // The host would make another page in its place, and tell nobody.
+                self.watches(table, page / PER_CHUNK, MISSING)?;
+                table.remove(share, page);
+                table.gives(page, home);
+            }
+        }
+        self.forget(pages);
+        Ok(())
+    }
+
+    fn unseals(&self, first: u32, count: u32) {
+        if let Some(fd) = self.fd() {
+            let [at, size] = self.host(first, count);
+            let _ = order(fd, UFFDIO_WRITEPROTECT, &mut [at, size, UNSEAL]);
+        }
+    }
+}
+
+impl Table {
+    /// Whether `page` is this server's, and nowhere else.
+    fn alone(&self, page: u32) -> bool {
+        self.owner.get(page as usize) == Some(&self.me)
+            && !self.shares.iter().any(|share| share.has(page))
+            && !self.going.contains(&page)
+    }
+
+    fn gives(&mut self, page: u32, to: Place) {
+        let from = std::mem::replace(&mut self.owner[page as usize], to);
+        let held = &mut self.held[usize::from(from)];
+        *held = held.saturating_sub(1);
+        self.held[usize::from(to)] += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vm::memory::{self, Backing};
+
+    /// Four chunks of a machine's memory at its home, each page with its number in it, and where they lie as the machine
+    /// reaches them.
+    fn home() -> (Pages, GuestMemoryMmap, usize) {
+        let size = 4 * CHUNK as u64;
+        let made = memory::make(&Backing::Plain, size, 0).unwrap();
+        let pages = Pages::new(HOME, &made.guest, size, &[(LENDS, size)]).unwrap();
+        let at = pages.stretches[0].host;
+        for page in 0..pages.total {
+            pages.take(page, HOME).unwrap();
+            write(at, page, page);
+        }
+        (pages, made.guest, at)
+    }
+
+    fn write(at: usize, page: u32, word: u32) {
+        // SAFETY: a page of the machine's memory, which lives as long as the test, and only this thread writes into it.
+        unsafe { ((at + page as usize * PAGE) as *mut u32).write_volatile(word) };
+    }
+
+    fn read(at: usize, page: u32) -> u32 {
+        // SAFETY: as above.
+        unsafe { ((at + page as usize * PAGE) as *const u32).read_volatile() }
+    }
+
+    #[test]
+    fn what_nothing_used_for_long_is_found_and_what_is_used_stays() {
+        let (pages, _guest, at) = home();
+        let mut hand = Hand::new(&pages).unwrap();
+        // Nothing is known yet, and it is not long until something is.
+        assert!(hand.better(Duration::from_secs(1000)));
+        assert!(hand.finds(&pages, 10).unwrap().is_empty());
+        assert!(hand.finds(&pages, 10).unwrap().is_empty());
+        let long_ago = |hand: &mut Hand| {
+            for emptied in &mut hand.emptied {
+                *emptied = emptied.map(|at| at.checked_sub(REST).unwrap());
+            }
+        };
+        // Every page is what it was, and that it was read counts.
+        let used = |page: &u32| page.is_multiple_of(7) || *page > 3 * PER_CHUNK;
+        for page in (0..pages.total).filter(used) {
+            assert_eq!(read(at, page), page);
+        }
+        long_ago(&mut hand);
+        let some = hand.finds(&pages, 10).unwrap();
+        assert_eq!(some, [1, 2, 3, 4, 5, 6, 8, 9, 10, 11]);
+        assert!(hand.better(REST * 2 / 5) && !hand.better(REST * 4 / 5));
+        let needed = |first| pages.needed(Run::new(first, 3, 1));
+        assert_eq!(needed(9), None);
+        assert!(needed(11).is_some_and(|ago| ago < REST));
+        assert_eq!(needed(14), None);
+        // One that is used after it was found stays, too.
+        write(at, 12, 12);
+        let more = hand.finds(&pages, 2000).unwrap();
+        let unused = (13..pages.total).filter(|page| !used(page));
+        assert_eq!(more, unused.collect::<Vec<_>>());
+        for page in 0..pages.total {
+            assert_eq!(read(at, page), page);
+        }
+    }
+
+    #[test]
+    fn who_writes_into_a_page_that_is_about_to_go_waits_until_it_went_or_stays() {
+        let (pages, _guest, at) = home();
+        let faults = pages.faults().unwrap();
+        let piece = pages.shut(&[5, 6, 900]).unwrap();
+        assert_eq!(piece.pages, [5, 6, 900]);
+        assert_eq!(piece.contents[2 * PAGE..][..4], 900u32.to_le_bytes());
+        // It is still read,
+        assert_eq!((read(at, 5), read(at, 6), read(at, 900)), (5, 6, 900));
+        let writes = std::thread::spawn(move || write(at, 6, 66));
+        let mut waiting = Vec::new();
+        while waiting.is_empty() {
+            pages.waiting(&faults, &mut waiting);
+        }
+        assert!(waiting[0].sealed && waiting[0].page == 6);
+        pages.unseal(6);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!writes.is_finished());
+        pages.stay(&piece.pages);
+        writes.join().unwrap();
+        assert_eq!(read(at, 6), 66);
+        // One that went has to be brought: whoever writes into it now waits for that.
+        let gone = pages.shut(&[6, 7]).unwrap();
+        pages.go(LENDS, &gone.pages);
+        assert_eq!((pages.whose(6), pages.counts().lent[0].1), (LENDS, 2));
+        let writes = std::thread::spawn(move || write(at, 7, 77));
+        waiting.clear();
+        while waiting.is_empty() {
+            pages.waiting(&faults, &mut waiting);
+        }
+        assert!(!waiting[0].sealed && waiting[0].page == 7);
+        // It is not asked for before it is gone from here, for itself or beside another.
+        let run = Run::new(6, 2, 1);
+        lock(&pages.table).going.insert(6);
+        assert_eq!(pages.choose(6, 1, true), Choice::Coming);
+        let alone = Run::new(7, 1, 1);
+        assert!(matches!(pages.choose(7, 1, true), Choice::Bring { run, .. } if run == alone));
+        lock(&pages.table).going.remove(&6);
+        assert!(matches!(pages.choose(6, 2, true), Choice::Bring { run: both, .. } if both == run));
+        pages.asked(LENDS, run, false);
+        pages.put(LENDS, run, &gone.contents, true).unwrap();
+        writes.join().unwrap();
+        assert_eq!((read(at, 6), read(at, 7)), (66, 77));
+        // It is the home's again once it is wanted there, and what was written into it is kept.
+        assert_eq!(pages.guests(LENDS, &[7, 8, 7]), [7]);
+        pages.adopt(LENDS, &[7]);
+        assert_eq!((pages.whose(7), read(at, 7)), (HOME, 77));
+        assert!(pages.guests(LENDS, &[7]).is_empty());
+    }
+}

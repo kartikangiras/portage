@@ -251,6 +251,8 @@ impl Laid {
             crossing: Mutex::new(()),
             serving: Mutex::new(()),
             hunger: Mutex::default(),
+            needed: Mutex::default(),
+            needs: Condvar::new(),
             counts: Counts::default(),
             trace: side::trace(),
             endings: machine.endings,
@@ -275,6 +277,7 @@ impl Laid {
             attends(&side, line, &home.devices)?;
         }
         spawn("portage-leave", &side, |side| side.leaves())?;
+        spawn("portage-tend", &side, |side| side.tends())?;
         spawn("portage-call", &side, move |side| {
             calls(side, &wakers);
             Ok(())
@@ -510,29 +513,64 @@ fn clocks(side: &Side, line: &Arc<Line>) -> Result<(), Trouble> {
     Ok(())
 }
 
-/// Says once a second how the machine lies on its servers, while that changes.
+/// Says once a second how the machine lies on its servers: into the file that `VIRTAX_PORTAGE_SAID` names, and to the log
+/// while that changes. `VIRTAX_PORTAGE_MAP` has the file say of so many equal parts of the memory whose each is, too, and
+/// that more often.
 fn says(side: &Side, home: &Home) {
     let into = std::env::var_os("VIRTAX_PORTAGE_SAID").map(std::path::PathBuf::from);
+    let parts = std::env::var("VIRTAX_PORTAGE_MAP").ok();
+    let parts = parts.and_then(|parts| parts.parse().ok()).unwrap_or(0);
+    let often = if parts > 0 { 0.2 } else { 1.0 };
     let began = now();
-    let mut last = 0;
-    while side.lives(1.0) {
-        last = say(side, home, began, last, into.as_deref());
+    let mut last = Said {
+        at: began,
+        ..Said::default()
+    };
+    let mut lives = true;
+    while lives {
+        lives = side.lives(often);
+        last = say(
+            side,
+            home,
+            began,
+            &last,
+            into.as_deref().map(|path| (path, parts)),
+        );
     }
-    say(side, home, began, 0, into.as_deref());
 }
 
-fn say(side: &Side, home: &Home, began: f64, last: u64, into: Option<&std::path::Path>) -> u64 {
+/// What was said last.
+#[derive(Default)]
+struct Said {
+    at: f64,
+    /// How long the processors had been at home until then.
+    stayed: f64,
+    changed: u64,
+}
+
+fn say(
+    side: &Side,
+    home: &Home,
+    began: f64,
+    last: &Said,
+    into: Option<(&std::path::Path, usize)>,
+) -> Said {
     let pages = side.pages.counts();
     let count = |count: &AtomicU64| count.load(Ordering::Relaxed);
     let counts = &side.counts;
     let came = count(&counts.came);
     let (lost, back) = (count(&counts.lost), count(&counts.back));
     let crossings = count(&counts.left) + came;
-    let now_at = lock(&side.state).place;
-    let place = match now_at {
-        Where::There(place) => place,
-        _ => HOME,
+    let at = now();
+    let (place, stayed) = {
+        let state = lock(&side.state);
+        let before = count(&counts.stayed_us) as f64 / 1e6;
+        match state.place {
+            Where::There(place) => (place, before),
+            _ => (HOME, before + at - state.since),
+        }
     };
+    let here = ((stayed - last.stayed) / (at - last.at).max(1e-9)).clamp(0.0, 1.0);
     let mib = |pages: u32| pages >> 8;
     let lent = pages.lent.iter().map(|(with, held)| {
         let there = side.line(*with).is_some();
@@ -544,8 +582,8 @@ fn say(side: &Side, home: &Home, began: f64, last: u64, into: Option<&std::path:
     let lent = lent.collect::<Vec<_>>().join(",");
     let away: u32 = pages.lent.iter().map(|(_, held)| held).sum();
     let line = format!(
-        "{{\"s\":{:.1},\"at\":\"{}\",\"server\":{place},\"crossings\":{crossings},\"home_mib\":{},\"away_mib\":{},\"disk_mib\":{},\"machine_mib\":{},\"most_mib\":{},\"lent\":[{lent}],\"pages_on_both\":{},\"sealed\":{},\"brought\":{},\"given\":{},\"sent_kib\":{},\"called\":{},\"touched\":{},\"crossing_ms\":{:.2},\"kept_mib\":{},\"lost\":{lost},\"back\":{back},\"filled_mib\":{}}}",
-        now() - began,
+        "{{\"s\":{:.1},\"at\":\"{}\",\"server\":{place},\"of_the_time_home\":{here:.2},\"crossings\":{crossings},\"home_mib\":{},\"away_mib\":{},\"disk_mib\":{},\"machine_mib\":{},\"most_mib\":{},\"lent\":[{lent}],\"pages_on_both\":{},\"sealed\":{},\"brought\":{},\"given\":{},\"sent_kib\":{},\"called\":{},\"touched\":{},\"crossing_ms\":{:.2},\"kept_mib\":{},\"lost\":{lost},\"back\":{back},\"filled_mib\":{},\"came_home\":{}",
+        at - began,
         if place == HOME { "home" } else { "away" },
         mib(pages.home),
         mib(away),
@@ -564,20 +602,29 @@ fn say(side: &Side, home: &Home, began: f64, last: u64, into: Option<&std::path:
             .as_ref()
             .map_or(0, |keeper| keeper.written() >> 8),
         count(&counts.filled) >> 8,
+        count(&counts.home),
     );
-    if let Some(path) = into
+    if let Some((path, parts)) = into
         && let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
     {
-        let _ = writeln!(file, "{line}");
+        let map = match parts {
+            0 => String::new(),
+            parts => format!(",\"map\":\"{}\"", side.pages.map(parts)),
+        };
+        let _ = writeln!(file, "{line}{map}}}");
     }
-    let now = crossings + lost + count(&counts.filled) + u64::from(pages.disk);
-    if now != last {
-        tracing::info!(wide = %line, "a machine on several servers");
+    let changed = crossings + lost + count(&counts.filled) + u64::from(pages.disk);
+    if changed != last.changed {
+        tracing::info!(wide = %format!("{line}}}"), "a machine on several servers");
     }
-    now
+    Said {
+        at,
+        stayed,
+        changed,
+    }
 }
 
 impl Wide {
