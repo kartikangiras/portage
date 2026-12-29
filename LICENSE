@@ -1,0 +1,24 @@
+Portage for virtax
+
+1. What changes virtax is under virtax's own licence: everything in source/ and patches/.
+
+   Most of it is of virtax's core, which is under PolyForm Noncommercial 1.0.0
+   with the Virtax Small Company Exception:
+
+     LICENSES/PolyForm-Noncommercial-1.0.0.md
+     LICENSES/LicenseRef-Virtax-Small-Company-Exception.md
+
+   Virtax's own LICENSE says which licence each part of virtax is under:
+   https://github.com/boxd-sh/virtax/blob/main/LICENSE
+
+   Required Notice: Copyright (c) 2026 Azin Tech Operating Company B.V.
+
+2. Everything else in this repository is under the MIT licence: tests/, cluster/,
+   results/, docs/ and the texts.
+
+     LICENSES/MIT.txt
+
+   Copyright (c) 2026 the authors of Portage
+
+Portage is an entry to virtax's hackathon. It is not made, checked or endorsed by
+boxd or by the makers of virtax.
