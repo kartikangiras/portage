@@ -1,6 +1,8 @@
-# One virtax machine on two servers
+# Portage for virtax
 
-This fork of [virtax](https://github.com/boxd-sh/virtax) lets one virtual machine live on two servers and use the memory of both. One line in the cluster file turns it on, and `vx` starts such a machine like any other. Linux, KVM and the system inside the machine stay as they are.
+**A virtual machine bigger than its server.** Portage lets one [virtax](https://github.com/boxd-sh/virtax) machine live on two servers and use the memory of both. One line in the cluster file turns it on, and `vx` starts such a machine like any other. Linux, KVM and the system inside the machine stay as they are.
+
+In a portage, people carry a boat over land to the next water. Here the processors are carried from server to server, to where the memory is that they work on.
 
 ![The memory of two servers as squares. PostgreSQL loads 197 million accounts: server 1 fills up, and the database grows on into server 2. Then it works for an hour. Below, a strip says on which server the machine's processors were. At the end it says 6,169,068 transactions, 16 audits, nothing wrong.](docs/media/books.gif)
 
@@ -77,13 +79,13 @@ A machine trusts its hardware completely. If one byte of its memory is old, if i
 
 <sub>Six seconds of the long run, as fast as they happened. A block is a stay on one server, a line is a crossing, and the word says what the processors left for.</sub>
 
-**The memory must never disagree.** Keeping two copies of memory the same while both sides write is slow, so here only one side runs. A page that lies on both servers can then change on one side only, and it is enough to send its changes when the processors leave. The monitor compares each such page with what it was at the last crossing and sends the lines that differ. A page that stays the same for 64 crossings is sealed: Linux reports the first write into it, and until then nobody has to look at it. Pages that are missing are noticed through userfaultfd, which hands page faults to an ordinary program, so KVM needs no change. ([`pages.rs`](source/worker/vmm/src/vm/wide/pages.rs))
+**The memory must never disagree.** Keeping two copies of memory the same while both sides write is slow, so here only one side runs. A page that lies on both servers can then change on one side only, and it is enough to send its changes when the processors leave. The monitor compares each such page with what it was at the last crossing and sends the lines that differ. A page that stays the same for 64 crossings is sealed: Linux reports the first write into it, and until then nobody has to look at it. Pages that are missing are noticed through userfaultfd, which hands page faults to an ordinary program, so KVM needs no change. ([`pages.rs`](source/worker/vmm/src/vm/portage/pages.rs))
 
-**The processors must not notice.** Registers, floating point state, timers, pending interrupts and the interrupt controllers go along at every crossing. The time stamp counters of two servers show different values and can run at different speeds, yet the machine's time may never step back. The two monitors keep measuring how far their clocks are apart and set each processor's counter so that it goes on where it was. It was also tried, in emulation, with a second server whose clock ran 1.5% slower. ([`carried.rs`](source/worker/vmm/src/vm/wide/carried.rs), [`link.rs`](source/worker/vmm/src/vm/wide/link.rs))
+**The processors must not notice.** Registers, floating point state, timers, pending interrupts and the interrupt controllers go along at every crossing. The time stamp counters of two servers show different values and can run at different speeds, yet the machine's time may never step back. The two monitors keep measuring how far their clocks are apart and set each processor's counter so that it goes on where it was. It was also tried, in emulation, with a second server whose clock ran 1.5% slower. ([`carried.rs`](source/worker/vmm/src/vm/portage/carried.rs), [`link.rs`](source/worker/vmm/src/vm/portage/link.rs))
 
-**The devices have to stand still a good part of the time, and forget nothing.** A packet can come in while the processors are away, and a disk request can be queued at the very moment they leave. The worst bug was here. A busy disk looks at its queue by itself and tells the machine's driver so, and the driver then announces nothing. If the disk was stopped in that state, nobody heard of the next request, and the machine stood still for 2 to 26 seconds until something else came in. Now such a driver is made to announce its requests again before the processors go. With that, reading the language model into memory takes about 10 seconds. Before, it took 87. ([`virtio/mod.rs`](source/worker/vmm/src/vm/virtio/mod.rs))
+**The devices have to stand still a good part of the time, and forget nothing.** A packet can come in while the processors are away, and a disk request can be queued at the very moment they leave. The worst bug was here. A busy disk looks at its queue by itself and tells the machine's driver so, and the driver then announces nothing. If the disk was stopped in that state, nobody heard of the next request, and the machine stood still for 2 to 26 seconds until something else came in. Now such a driver is made to announce its requests again before the processors go. With that, reading the language model into memory takes about 10 seconds. Before, it took 87. ([`monitor.patch`](patches/monitor.patch))
 
-**Going costs time, and so does waiting.** Bringing one page takes about 0.3 ms and a crossing takes 4 to 28 ms, so a wrong guess is expensive either way. The processors go at once when all of them work through memory that lies over there. Otherwise they go when they have waited for as long as the way there and back takes. When a trip was in vain, the next one has to wait longer. With several processors a trip can help one and stop the others. Weighing that took a language model on four processors from as little as 1 token a second to 12. The database asked for more. It picks its accounts at random, so its processors wait on either server. The first rule kept them too long on the one that holds less, fetched each block in two halves, and took what an audit had read through for work long after it. Now each server tells the other how much they waited there, they stay where they wait for less, and a trip in vain wipes out what spoke for it. That took the database from 1,270 transactions a second to 2,285. ([`hunger.rs`](source/worker/vmm/src/vm/wide/hunger.rs))
+**Going costs time, and so does waiting.** Bringing one page takes about 0.3 ms and a crossing takes 4 to 28 ms, so a wrong guess is expensive either way. The processors go at once when all of them work through memory that lies over there. Otherwise they go when they have waited for as long as the way there and back takes. When a trip was in vain, the next one has to wait longer. With several processors a trip can help one and stop the others. Weighing that took a language model on four processors from as little as 1 token a second to 12. The database asked for more. It picks its accounts at random, so its processors wait on either server. The first rule kept them too long on the one that holds less, fetched each block in two halves, and took what an audit had read through for work long after it. Now each server tells the other how much they waited there, they stay where they wait for less, and a trip in vain wipes out what spoke for it. That took the database from 1,270 transactions a second to 2,285. ([`hunger.rs`](source/worker/vmm/src/vm/portage/hunger.rs))
 
 **A lost server must end it cleanly.** The machine needs both servers, so it ends when either is lost. If the lending program dies, that is reported at once, and if the cable is cut, after ten seconds of silence. virtax then says that the machine's two servers lost each other, and the monitor itself runs on.
 
@@ -91,19 +93,19 @@ A machine trusts its hardware completely. If one byte of its memory is old, if i
 
 The new code is a module of its own in virtax's monitor, with 4,174 lines and 1,058 lines of tests, and a smaller one in the worker, with 294 and 104. 24 of virtax's own files gain about 700 lines, where something has to ask the two. The one dependency that changed is tar2ext4: virtax takes it from a repository that is not public, and here its public original takes its place, so that anybody can build the worker. A machine that fits its server runs as before: all 317 of virtax's own tests of the monitor pass, on real KVM, and so do the 1,097 of the worker and the 347 of the installer.
 
-| File in [`worker/vmm/src/vm/wide`](source/worker/vmm/src/vm/wide) | Lines | What it is for |
+| File in [`worker/vmm/src/vm/portage`](source/worker/vmm/src/vm/portage) | Lines | What it is for |
 |---|---|---|
-| [`pages.rs`](source/worker/vmm/src/vm/wide/pages.rs) | 1,559 | Which server holds a page, and what goes along at a crossing |
-| [`mod.rs`](source/worker/vmm/src/vm/wide/mod.rs) | 1,390 | The crossing, as each side goes through it |
-| [`served.rs`](source/worker/vmm/src/vm/wide/served.rs) | 627 | virtax's volumes as the disk of such a machine |
-| [`lend.rs`](source/worker/vmm/src/vm/wide/lend.rs) | 396 | The server that lends |
-| [`link.rs`](source/worker/vmm/src/vm/wide/link.rs) | 398 | What the two servers say to each other |
-| [`carried.rs`](source/worker/vmm/src/vm/wide/carried.rs) | 353 | Processors, interrupt controllers and clocks |
-| [`hunger.rs`](source/worker/vmm/src/vm/wide/hunger.rs) | 288 | When the processors go, and when they stay |
+| [`pages.rs`](source/worker/vmm/src/vm/portage/pages.rs) | 1,559 | Which server holds a page, and what goes along at a crossing |
+| [`mod.rs`](source/worker/vmm/src/vm/portage/mod.rs) | 1,390 | The crossing, as each side goes through it |
+| [`served.rs`](source/worker/vmm/src/vm/portage/served.rs) | 627 | virtax's volumes as the disk of such a machine |
+| [`lend.rs`](source/worker/vmm/src/vm/portage/lend.rs) | 396 | The server that lends |
+| [`link.rs`](source/worker/vmm/src/vm/portage/link.rs) | 398 | What the two servers say to each other |
+| [`carried.rs`](source/worker/vmm/src/vm/portage/carried.rs) | 353 | Processors, interrupt controllers and clocks |
+| [`hunger.rs`](source/worker/vmm/src/vm/portage/hunger.rs) | 288 | When the processors go, and when they stay |
 | [`proof.rs`](source/worker/vmm/src/proof.rs), beside it | 221 | How the two servers prove that they are of one cluster |
 | [`lent.rs`](source/worker/bin/src/lent.rs), in the worker | 398 | What a worker lends and borrows, and how much memory that leaves its machines |
 
-The change came in 26 [commits](https://github.com/kartikangiras/virtax-two-servers/commits/two-servers), one for each step.
+What it adds to virtax is in [`source`](source), and what it changes of virtax's own files in [`patches`](patches). The [commits](https://github.com/kartikangiras/portage/commits/main) go through it step by step, from the first day on.
 
 The most important test runs a whole machine in miniature. It works through its memory, jumps about in it, lets devices write and crosses at random: 1.6 million steps and 22,697 crossings, and at every step it compares the page it reads with what was written there last. A test like this is worth something only if it can fail. So a mistake was planted that leaves the changes of one page in 4,096 behind, and it was found after 180 crossings.
 
@@ -111,13 +113,14 @@ The most important test runs a whole machine in miniature. It works through its 
 <summary>Try it: the test, and the mistake that it has to find</summary>
 
 ```sh
-export PATH=$PWD/two-servers/try/.built/zig:$PATH    # what build.sh fetched, see below
-cargo test --release -p virtax-vmm --lib wide::pages
+cd tests && ./build.sh && cd .built/virtax           # virtax with Portage in it, see "Run it yourself"
+export PATH=$PWD/../zig:$PATH
+cargo test --release -p virtax-vmm --lib portage::pages
 
 # the mistake: the changes of one page in 4,096 stay behind
-sed -i 's/for both in lock(part).iter_mut() {/&\n if both.page % 4096 == 7 { continue; }/' worker/vmm/src/vm/wide/pages.rs
-cargo test --release -p virtax-vmm --lib wide::pages
-git checkout worker/vmm/src/vm/wide/pages.rs
+sed -i 's/for both in lock(part).iter_mut() {/&\n if both.page % 4096 == 7 { continue; }/' worker/vmm/src/vm/portage/pages.rs
+cargo test --release -p virtax-vmm --lib portage::pages
+rm ../portage        # has build.sh begin anew
 ```
 
 </details>
@@ -175,7 +178,7 @@ With only one server of 2,000 MiB, that machine is killed. A smaller machine liv
 
 ### A machine that checks every byte
 
-This machine of 6,000 MiB was started twice: with virtax 0.1.24 on one server that had 4,000 MiB for it, and with this fork on two such servers. On the one it was killed after 35 seconds.
+This machine of 6,000 MiB was started twice: with virtax 0.1.24 on one server that had 4,000 MiB for it, and with Portage on two such servers. On the one it was killed after 35 seconds.
 
 ![The same machine of 6,000 MiB is started twice. On one server that has 4,000 MiB for it, it is killed after 35 seconds. On two such servers it grows to 5,732 MiB, runs for seven minutes, crosses 1,146 times between them, checks 660 GiB, and no byte is wrong.](docs/media/grows.gif)
 
@@ -194,9 +197,9 @@ It needs x86-64, `/dev/kvm`, 8 GB of memory, Linux 6.17 or later as virtax does,
 ```sh
 sudo apt install build-essential busybox-static curl git iproute2 python3 xz-utils \
     linux-headers-$(uname -r)
-git clone -b two-servers https://github.com/kartikangiras/virtax-two-servers
-cd virtax-two-servers/two-servers/try
-./build.sh       # once, five minutes or so; it installs nothing
+git clone https://github.com/kartikangiras/portage
+cd portage/tests
+./build.sh       # once, five minutes or so: gets virtax 0.1.24 and adds Portage; it installs nothing
 sudo ./run.py    # one minute
 ```
 
@@ -239,21 +242,25 @@ sudo ./run.py --machine 6000 --fill 5400 --server 4000 --home 3400 --seconds 420
 This is how the database above was run. It takes two servers with x86-64, `/dev/kvm` and Linux 6.17 or later, on a private network. A third one, which can be small, has virtax's control node and the pool for the disks.
 
 ```sh
-./setup          # virtax's own: once, installs what it is built with
+git clone https://github.com/kartikangiras/portage && tests=$PWD/portage/tests
+$tests/build.sh                       # virtax 0.1.24 with Portage in it, in tests/.built/virtax
+cd $tests/.built/virtax
+./setup                               # virtax's own: once, installs what it is built with
 cargo build --release -p virtax-worker -p virtax-vmm -p virtax-install
-cd two-servers/cluster
-./release.sh ../../target/release/virtax-worker ../../target/release/virtax-vmm
+cd $tests/../cluster
+bin=$tests/.built/virtax/target/release
+./release.sh $bin/virtax-worker $bin/virtax-vmm
 python3 -m http.server 8099 &        # the servers fetch the release from here
 
 # on the small server: a file that offers itself as a disk to both workers
 truncate -s 200G pool.img
-sudo ./pool.sh 10.0.0.1 pool.img nqn.2026-12.example:two-servers b5256452-81a0-4fcd-bc7f-f9270c952b94
+sudo ./pool.sh 10.0.0.1 pool.img nqn.2026-12.example:portage b5256452-81a0-4fcd-bc7f-f9270c952b94
 ```
 
-The release is virtax's own 0.1.24 with this worker and this monitor in it. Say your addresses in [`cluster.toml`](cluster/cluster.toml), and how much one server lends to the other. `vx` is virtax's own command, unchanged ([how to install it](../README.md#install)). Then:
+The release is virtax's own 0.1.24 with this worker and this monitor in it. Say your addresses in [`cluster.toml`](cluster/cluster.toml), and how much one server lends to the other. `vx` is virtax's own command, unchanged ([how to install it](https://github.com/boxd-sh/virtax#install)). Then:
 
 ```sh
-../../target/release/virtax-install up cluster.toml
+$bin/virtax-install up cluster.toml
 export VIRTAX_API=10.0.0.1 VIRTAX_API_KEY=$(cat .virtax-state/api-key)
 
 vx disk from-image docker.io/library/postgres:17 --name postgres    # it says the disk's name, dsk_...
@@ -267,7 +274,15 @@ A machine is spread when it is larger than what its server has left. Give it no 
 
 ## What is new here
 
-All of this was made during the hackathon: [the commits on this branch](https://github.com/kartikangiras/virtax-two-servers/compare/main...two-servers) after virtax 0.1.24, and this folder. Apart from virtax itself, no older code is in it.
+Everything in this repository was made during the hackathon, from 27 December 2026 on. It changes virtax 0.1.24 at commit [`f7e1cdbd3`](https://github.com/boxd-sh/virtax/commit/f7e1cdbd367136525934cd8ce0f84f4637a5a61b), and apart from virtax itself no older code is in it.
+
+| Here | What it is |
+|---|---|
+| [`source`](source) | The files that Portage adds to virtax |
+| [`patches`](patches) | What it changes of virtax's own files |
+| [`tests`](tests) | The demo on one server |
+| [`cluster`](cluster) | Two servers of your own, with `vx` |
+| [`results`](results) | What the runs printed |
 
 The idea itself is older. [TidalScale](https://www.nextplatform.com/2017/10/25/dream-software-shared-memory-clusters/) sold it, on a hypervisor of its own that ran on the bare servers. [GiantVM](https://giantvm.github.io) does it with QEMU and [changes to KVM](https://lwn.net/Articles/1076634/). [FragVisor](https://doi.org/10.1145/3552326.3587452) lends processors and memory between servers that run its own Linux. All three need their own hypervisor or their own kernel on every server. This one is an ordinary process on an ordinary Linux, inside a platform that already moves machines, serves their disks and connects them.
 
@@ -283,4 +298,4 @@ The idea itself is older. [TidalScale](https://www.nextplatform.com/2017/10/25/d
 
 ## Licence
 
-virtax's licences hold for this fork as they do for virtax: see [LICENSE](../LICENSE). This is an entry to virtax's hackathon, and it is not made or checked by boxd.
+What is in `source` and `patches` changes virtax and stays under virtax's own licence, PolyForm Noncommercial 1.0.0 with the Virtax Small Company Exception. The rest, the demo, the scripts and the texts, is under the MIT licence. [LICENSE](LICENSE) says it in full. This is an entry to virtax's hackathon, and it is not made or checked by boxd.
