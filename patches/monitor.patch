@@ -1,23 +1,35 @@
 virtax's machine monitor asks Portage where a machine's memory, processors and devices are.
 
 diff --git a/worker/vmm/proto/virtax/vmm/vmm.proto b/worker/vmm/proto/virtax/vmm/vmm.proto
-index 4d44ea3c2..1a987ffee 100644
+index 4d44ea3c2..3cecdff7a 100644
 --- a/worker/vmm/proto/virtax/vmm/vmm.proto
 +++ b/worker/vmm/proto/virtax/vmm/vmm.proto
-@@ -177,6 +177,17 @@ message Fittings {
+@@ -79,6 +79,9 @@ message Busy {
+   // Whether that end was a fault, which why_ended says; false for a machine
+   // that switched itself off, and from a vmm of an older build.
+   bool faulted = 9;
++  // Whether the machine lives on two servers; false from a vmm of an older
++  // build.
++  bool on_two = 10;
+ }
+ 
+ // What a vmm builds a machine as; a saved state only fits a machine built
+@@ -177,6 +180,19 @@ message Fittings {
    // arm64: the machine's interrupt controller; unset is gic-v3, as every
    // arm64 machine had before. A vmm refuses one its host's KVM does not give.
    virtax.vmm.saved.InterruptController interrupt_controller = 9;
-+  // x86-64: the other server the machine lives on too, when it is larger than
-+  // this one: the one that lends at this address and port, and how many bytes
-+  // of the machine's memory each of the two holds. Unset, all of the machine
-+  // is here. A machine on two servers has plain memory: `memory` is unset.
++  // x86-64: the other server the machine lives on too: the one that lends at
++  // this address and port, and how many bytes of the machine's memory each of
++  // the two holds at most. Unset, all of the machine is here. A machine on two
++  // servers has plain memory, and `memory` is not used.
 +  optional Wide wide = 10;
 +}
 +
 +message Wide {
 +  string at = 1;
-+  uint64 home = 2;
++  // Unset, this server holds as much as it has left, and the machine lives on
++  // both only when it is larger than that.
++  optional uint64 home = 2;
 +  uint64 away = 3;
  }
  
@@ -70,10 +82,10 @@ index 59e6f17fb..be04a2b0b 100644
      fn write_at(&self, bytes: &[u8], at: u64) -> io::Result<()> {
          let at = usize::try_from(at).map_err(io::Error::other)?;
 diff --git a/worker/vmm/src/fitting.rs b/worker/vmm/src/fitting.rs
-index a7e2a60d4..7d2cc1664 100644
+index a7e2a60d4..4e5ed963c 100644
 --- a/worker/vmm/src/fitting.rs
 +++ b/worker/vmm/src/fitting.rs
-@@ -84,6 +84,16 @@ pub struct Fittings {
+@@ -84,6 +84,17 @@ pub struct Fittings {
      pub assets: Option<Assets>,
      /// arm64: the machine's interrupt controller, gic-v3 unless said.
      pub interrupt_controller: InterruptController,
@@ -81,16 +93,17 @@ index a7e2a60d4..7d2cc1664 100644
 +    pub wide: Option<Wide>,
 +}
 +
-+/// The server that lends to a machine which lives on two, and what of the machine's memory each holds, in bytes.
++/// The server that lends to a machine which lives on two, and what of the machine's memory each holds at most, in bytes.
 +#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 +pub struct Wide {
 +    pub at: std::net::SocketAddr,
-+    pub home: u64,
++    /// None: as much as this server has left, and all of a machine that is no larger.
++    pub home: Option<u64>,
 +    pub away: u64,
  }
  
  pub use crate::proto::saved::InterruptController;
-@@ -115,6 +125,8 @@ pub enum Unreadable {
+@@ -115,6 +126,8 @@ pub enum Unreadable {
      Seen(#[from] crate::assets::seen::NotAName),
      #[error("a net carries packets of 68 to 65535 bytes, not {0}")]
      Largest(u32),
@@ -99,7 +112,7 @@ index a7e2a60d4..7d2cc1664 100644
  }
  
  impl TryFrom<proto::Fittings> for Fittings {
-@@ -176,6 +188,14 @@ impl TryFrom<proto::Fittings> for Fittings {
+@@ -176,6 +189,14 @@ impl TryFrom<proto::Fittings> for Fittings {
                  })
                  .transpose()?,
              interrupt_controller,
@@ -175,10 +188,18 @@ index 02d5178e1..6e297f138 100644
      )
      .await;
 diff --git a/worker/vmm/src/orders.rs b/worker/vmm/src/orders.rs
-index d36d49cca..cb6b9b0a3 100644
+index d36d49cca..96b04477d 100644
 --- a/worker/vmm/src/orders.rs
 +++ b/worker/vmm/src/orders.rs
-@@ -1124,8 +1124,12 @@ impl vmm_server::Vmm for Orders {
+@@ -148,6 +148,7 @@ fn busy(held: &Held) -> proto::Busy {
+         reset: held.vm.as_ref().map_or_else(Vec::new, Vm::reset),
+         why_ended: held.why_ended.clone(),
+         faulted: held.faulted,
++        on_two: held.fittings.wide.is_some(),
+     }
+ }
+ 
+@@ -1124,8 +1125,12 @@ impl vmm_server::Vmm for Orders {
          let request = request.into_inner();
          let machine = Machine::try_from(request.machine.unwrap_or_default())
              .map_err(|error| Status::invalid_argument(error.to_string()))?;

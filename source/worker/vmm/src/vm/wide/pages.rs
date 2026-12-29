@@ -44,10 +44,32 @@ const LOOKING: usize = 4;
 const STILL: u16 = 64;
 const BROKE_MOST: u8 = 5;
 /// The most pages sealed as the processors leave once, and the most of the other server's that are kept here sealed:
-/// one in so many of the machine's.
+/// one in so many of the machine's, up to a quarter of a gibibyte.
 const SEALS: usize = 256;
 const SEALED_PART: u32 = 32;
+const SEALED_MOST_PAGES: u32 = 64 << 10;
+/// What this vmm takes by itself, and what is noted of each page of the machine, in bytes: here, and by the kernel in its
+/// tables for the two places that have it, for KVM and for the file that it lies in.
+const OWN: u64 = 128 << 20;
+const NOTED: u64 = 64;
 const WORTH_LOOKING: usize = 256;
+
+/// How many of the other server's pages are kept here at most of a machine that has `pages`, and how many sealed.
+fn most_kept(pages: u32) -> u32 {
+    (pages / KEPT_PART).clamp(KEPT_LEAST_PAGES, KEPT_MOST_PAGES)
+}
+
+fn most_sealed(pages: u32) -> u32 {
+    (pages / SEALED_PART).min(SEALED_MOST_PAGES)
+}
+
+/// What a server needs beside its part of a machine of `memory` bytes: this vmm's own, what is noted of each page, and
+/// the other server's pages that are kept here, of which twice as many are until the processors leave.
+pub fn beside(memory: u64) -> u64 {
+    let pages = u32::try_from(memory / PAGE as u64).unwrap_or(u32::MAX);
+    let kept = 2 * u64::from(most_kept(pages)) + u64::from(most_sealed(pages));
+    OWN + u64::from(pages) * NOTED + kept * PAGE as u64
+}
 
 /// One of the two servers a machine lives on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -598,7 +620,7 @@ impl Pages {
 
     /// How many of the other server's pages are kept here at most.
     fn most(&self) -> u32 {
-        (self.total / KEPT_PART).clamp(KEPT_LEAST_PAGES, KEPT_MOST_PAGES)
+        most_kept(self.total)
     }
 
     /// It was in vain that the processors went to the chunk of `page`: next time more has to speak for it.
@@ -735,7 +757,7 @@ impl Pages {
         table.streams.clear();
         let changed = self.changed(&mut table.both);
         let mut dropped = table.go_back(false, self.most());
-        dropped.extend(table.go_back(true, self.total / SEALED_PART));
+        dropped.extend(table.go_back(true, most_sealed(self.total)));
         Changes {
             took: std::mem::take(&mut table.took),
             changed,

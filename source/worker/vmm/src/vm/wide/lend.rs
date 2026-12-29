@@ -5,7 +5,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 
 use anyhow::Context;
@@ -18,26 +18,45 @@ use super::link::{self, In, Link, Out, now};
 use super::pages::Who;
 use super::{
     CLOCK, COME, Counts, END, Laid, Lying, Place, READ, Side, State, Touch, WRITE, Where, Why,
-    Wide, lay_as, lock, spawn,
+    Wide, lay_as, left, lock, spawn,
 };
 use crate::assets::Mapping;
 use crate::vm::bus::{Bus, Device, shared};
 use crate::vm::vcpu::{Buses, Gate, Processors, Wanted};
 use crate::vm::{Ending, arch, memory};
 
+/// Whether a machine lives here now, and whether it is the last that this program lends to.
+static LIVES: AtomicBool = AtomicBool::new(false);
+static LAST: AtomicBool = AtomicBool::new(false);
+
+/// Told that another program will lend in its place (SIGUSR1), this one ends: at once when no machine lives here, and
+/// else once that machine has.
+extern "C" fn replaced(_signal: libc::c_int) {
+    LAST.store(true, Ordering::SeqCst);
+    if !LIVES.load(Ordering::SeqCst) {
+        // SAFETY: _exit is one of the calls that a signal's handler may make.
+        unsafe { libc::_exit(0) };
+    }
+}
+
 /// Lends to one machine after another, each at most `most` bytes, what asks for it at `at`.
 pub fn lend(at: SocketAddr, most: u64) -> anyhow::Result<()> {
     let listener = TcpListener::bind(at).with_context(|| format!("cannot listen at {at}"))?;
+    // SAFETY: the handler touches nothing but two atomics.
+    unsafe { libc::signal(libc::SIGUSR1, replaced as *const () as libc::sighandler_t) };
     tracing::info!(%at, most_mib = most >> 20, "this server lends its memory and its processors");
-    loop {
+    while !LAST.load(Ordering::SeqCst) {
         let cross = Link::first(&listener)?;
+        LIVES.store(true, Ordering::SeqCst);
         match one(cross, &listener, most) {
             Ok(()) => tracing::info!("the machine this server lent to has ended"),
             Err(error) => {
                 tracing::error!(error = format!("{error:#}"), "cannot lend to a machine");
             }
         }
+        LIVES.store(false, Ordering::SeqCst);
     }
+    Ok(())
 }
 
 struct Built {
@@ -71,6 +90,15 @@ fn build(hello: &[u8], most: u64) -> anyhow::Result<Built> {
         "this server lends at most {} MiB, and the machine asks for {}",
         most >> 20,
         away >> 20
+    );
+    let here = left(&std::fs::read_to_string("/proc/meminfo")?, size);
+    let here = here.context("this server does not say how much memory it has left")?;
+    anyhow::ensure!(
+        away.min(size) <= here,
+        "this server lends {} MiB, and has {} left for a machine of {}",
+        away.min(size) >> 20,
+        here >> 20,
+        size >> 20
     );
     let theirs = read.words()?;
     let cpus = u8::try_from(read.word()?)?;

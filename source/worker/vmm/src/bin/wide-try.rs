@@ -31,7 +31,7 @@ fn lender(said: &str) -> anyhow::Result<Wide> {
     };
     Ok(Wide {
         at: at.to_owned(),
-        home: home.parse::<u64>()? << 20,
+        home: Some(home.parse::<u64>()? << 20),
         away: away.parse::<u64>()? << 20,
     })
 }

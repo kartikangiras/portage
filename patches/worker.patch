@@ -12,3 +12,15 @@ index 6cd133fb1..5bfa16d06 100644
                  files: Vec::new(),
                  state: state.map(|saved| vmm::Saved {
                      bytes: saved.0.clone(),
+diff --git a/worker/bin/src/work/tests.rs b/worker/bin/src/work/tests.rs
+index c79aa86d9..ac8b1aa5f 100644
+--- a/worker/bin/src/work/tests.rs
++++ b/worker/bin/src/work/tests.rs
+@@ -1289,6 +1289,7 @@ impl FakeVmm {
+                 && !self.9.load(std::sync::atomic::Ordering::SeqCst),
+             why_ended: held.why_ended.clone(),
+             faulted: held.why_ended.is_some(),
++            on_two: false,
+         }))
+     }
+ 

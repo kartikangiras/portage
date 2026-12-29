@@ -18,6 +18,7 @@ pub mod served;
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
+use std::net::SocketAddr;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
@@ -35,76 +36,118 @@ use super::serial;
 use super::vcpu::{Buses, Paused, Processors, Threads};
 use super::{Ending, pci};
 use crate::assets::Mapping;
-use crate::fitting::{Fittings, Wide as Asked};
+use crate::fitting::{Fittings, Wide as Ordered};
 use carried::{Carrier, Time};
 use hunger::{Hunger, Verdict};
 use link::{In, Link, Out, now};
 use pages::{Choice, Fault, PAGE, Pages, Run, Who};
 
-/// What a server keeps of its memory for itself when a machine takes the rest: this much, or a part of all it has.
-const KEPT: u64 = 256 << 20;
-const KEPT_PART: u64 = 16;
+/// What a server keeps of its memory for what else runs on it when a machine takes the rest: this much, or a part of
+/// all it has.
+const KEPT: u64 = 128 << 20;
+const KEPT_PART: u64 = 32;
+
+/// The server that lends to a machine of this one's, and what each of the two holds of it at most, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asked {
+    at: SocketAddr,
+    home: u64,
+    away: u64,
+}
+
+/// What another server lends to this one, and how much of its own this one gives to a machine at most, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Offer {
+    at: SocketAddr,
+    lent: u64,
+    own: u64,
+}
 
 /// Has a machine that is larger than what this server has left live on another one too, when that one lends to this:
-/// `VIRTAX_BORROW` says where it does and how much, in MiB, such as `10.0.0.2:7700,16000`, and may say after that how
-/// much of its own this server gives to one machine at most. Its memory is plain then, whatever the worker gives it.
+/// as the machine's order says, or `VIRTAX_BORROW`, which names the address it lends at and how much, in MiB, such as
+/// `10.0.0.2:7404,16000`, and may say after that how much of its own this server gives to one machine at most. Its
+/// memory is plain then, whatever the worker gives it.
 pub fn borrows(memory: u64, fittings: &mut Fittings) -> anyhow::Result<()> {
-    let Ok(said) = std::env::var("VIRTAX_BORROW") else {
+    let offer = match (fittings.wide, std::env::var("VIRTAX_BORROW").ok()) {
+        (Some(ordered), _) if ordered.home.is_some() => {
+            fittings.memory = None;
+            return Ok(());
+        }
+        (Some(Ordered { at, away, .. }), _) => Some(Offer {
+            at,
+            lent: away,
+            own: u64::MAX,
+        }),
+        (None, Some(said)) => Some(Offer::read(&said)?),
+        (None, None) => None,
+    };
+    fittings.wide = None;
+    // A machine that was saved goes on where its memory was brought to.
+    let Some(offer) = offer.filter(|_| fittings.state.is_none()) else {
         return Ok(());
     };
-    if fittings.wide.is_some() || fittings.state.is_some() {
-        return Ok(());
-    }
-    let here = left(&std::fs::read_to_string("/proc/meminfo")?);
+    let here = left(&std::fs::read_to_string("/proc/meminfo")?, memory);
     let here = here.context("this server does not say how much memory it has left")?;
-    if let Some(asked) = borrowed(&said, memory, here)? {
+    if let Some(home) = offer.home(memory, here)? {
         tracing::info!(
-            at = %asked.at,
+            at = %offer.at,
             memory_mib = memory >> 20,
-            home_mib = asked.home >> 20,
-            away_mib = asked.away >> 20,
+            home_mib = home >> 20,
+            away_mib = offer.lent >> 20,
             "the machine is larger than what this server has left, and will live on two"
         );
         fittings.memory = None;
-        fittings.wide = Some(asked);
+        fittings.wide = Some(Ordered {
+            at: offer.at,
+            home: Some(home),
+            away: offer.lent,
+        });
     }
     Ok(())
 }
 
-/// What each of the two servers gives to a machine of `memory` bytes when one has `left` of them and `said` is lent;
-/// nothing when the one is enough.
-fn borrowed(said: &str, memory: u64, left: u64) -> anyhow::Result<Option<Asked>> {
-    let mut words = said.split(',');
-    let mib = |word: &str| Some(word.parse::<u64>().ok()? << 20);
-    let (at, most, own) = (|| {
-        let (at, most) = (words.next()?.parse().ok()?, mib(words.next()?)?);
-        let own = words.next().map_or(Some(u64::MAX), mib)?;
-        words.next().is_none().then_some((at, most, own))
-    })()
-    .with_context(|| format!("VIRTAX_BORROW is ADDRESS:PORT,MIB[,MIB], not {said:?}"))?;
-    let here = left.min(own);
-    if memory <= here {
-        return Ok(None);
+impl Offer {
+    fn read(said: &str) -> anyhow::Result<Self> {
+        let mut words = said.split(',');
+        let mib = |word: &str| Some(word.parse::<u64>().ok()? << 20);
+        (|| {
+            let (at, lent) = (words.next()?.parse().ok()?, mib(words.next()?)?);
+            let own = words.next().map_or(Some(u64::MAX), mib)?;
+            words.next().is_none().then_some(Self { at, lent, own })
+        })()
+        .with_context(|| format!("VIRTAX_BORROW is ADDRESS:PORT,MIB[,MIB], not {said:?}"))
     }
-    anyhow::ensure!(
-        memory <= here + most,
-        "the machine has {} MiB, and this server has {} left and borrows {}",
-        memory >> 20,
-        here >> 20,
-        most >> 20
-    );
-    let (home, away) = (here, most);
-    Ok(Some(Asked { at, home, away }))
+
+    /// What this server, which has `left`, holds of a machine of `memory` bytes; nothing when it holds all of it alone.
+    fn home(&self, memory: u64, left: u64) -> anyhow::Result<Option<u64>> {
+        let here = left.min(self.own);
+        if memory <= here {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            memory <= here + self.lent,
+            "the machine has {} MiB, and this server has {} left and borrows {}",
+            memory >> 20,
+            here >> 20,
+            self.lent >> 20
+        );
+        Ok(Some(here))
+    }
 }
 
-/// How much of a machine a server can hold beside its own, in whole chunks, as its /proc/meminfo has it.
-fn left(meminfo: &str) -> Option<u64> {
+/// What a server with `total` bytes of memory needs beside its part of a machine of `memory` bytes.
+pub fn kept(total: u64, memory: u64) -> u64 {
+    KEPT.max(total / KEPT_PART) + pages::beside(memory)
+}
+
+/// How much of a machine of `memory` bytes a server can hold, in whole chunks, as its /proc/meminfo has it.
+fn left(meminfo: &str, memory: u64) -> Option<u64> {
     let field = |name: &str| -> Option<u64> {
         let line = meminfo.lines().find_map(|line| line.strip_prefix(name))?;
         let kib: u64 = line.split_whitespace().next()?.parse().ok()?;
         Some(kib << 10)
     };
-    let kept = KEPT.max(field("MemTotal:")? / KEPT_PART);
+    let kept = kept(field("MemTotal:")?, memory);
     let left = field("MemAvailable:")?.saturating_sub(kept);
     Some(left / pages::CHUNK as u64 * pages::CHUNK as u64)
 }
@@ -759,8 +802,10 @@ pub struct Laid {
 }
 
 /// Lays the memory of a machine that starts out for two servers.
-pub fn lay(guest: &GuestMemoryMmap, asked: Asked) -> anyhow::Result<Laid> {
-    lay_as(Who::Home, guest, asked.home, asked.away, Some(asked))
+pub fn lay(guest: &GuestMemoryMmap, ordered: Ordered) -> anyhow::Result<Laid> {
+    let Ordered { at, home, away } = ordered;
+    let home = home.context("nobody said how much of the machine is here")?;
+    lay_as(Who::Home, guest, home, away, Some(Asked { at, home, away }))
 }
 
 fn lay_as(
@@ -1275,41 +1320,52 @@ mod tests {
 
     #[test]
     fn only_a_machine_larger_than_what_is_left_borrows() {
-        let asks = |gib: u64| borrowed("10.0.0.2:7700,4096", gib * GIB, 3 * GIB);
-        assert_eq!(asks(3).unwrap(), None);
-        let both = Asked {
-            at: "10.0.0.2:7700".parse().unwrap(),
-            home: 3 * GIB,
-            away: 4 * GIB,
-        };
-        assert_eq!(asks(6).unwrap(), Some(both));
-        assert_eq!(asks(7).unwrap(), Some(both));
-        let refused = asks(8).unwrap_err().to_string();
+        let offer = Offer::read("10.0.0.2:7404,4096").unwrap();
+        let home = |gib: u64| offer.home(gib * GIB, 3 * GIB);
+        assert_eq!(home(3).unwrap(), None);
+        assert_eq!(home(6).unwrap(), Some(3 * GIB));
+        assert_eq!(home(7).unwrap(), Some(3 * GIB));
+        let refused = home(8).unwrap_err().to_string();
         assert!(refused.contains("8192 MiB"), "{refused}");
         let capped = |own: &str, gib: u64| {
-            let asked = borrowed(&format!("10.0.0.2:7700,4096,{own}"), gib * GIB, 3 * GIB);
-            asked.unwrap().map(|asked| asked.home / GIB)
+            let offer = Offer::read(&format!("10.0.0.2:7404,4096,{own}")).unwrap();
+            offer
+                .home(gib * GIB, 3 * GIB)
+                .unwrap()
+                .map(|home| home / GIB)
         };
         assert_eq!(capped("2048", 2), None);
         assert_eq!(capped("2048", 3), Some(2), "no more than it may give");
         assert_eq!(capped("9216", 4), Some(3), "no more than it has");
-        for unread in ["10.0.0.2,4096", "10.0.0.2:7700", "10.0.0.2:7700,1,2,3"] {
-            assert!(borrowed(unread, GIB, GIB).is_err());
+        for unread in ["10.0.0.2,4096", "10.0.0.2:7404", "10.0.0.2:7404,1,2,3"] {
+            assert!(Offer::read(unread).is_err());
         }
     }
 
     #[test]
-    fn a_server_keeps_some_memory_for_itself() {
-        let says = |total: u64, available: u64| {
-            left(&format!(
-                "MemTotal: {total} kB\nMemFree: 1 kB\nMemAvailable: {available} kB\n"
-            ))
+    fn a_server_keeps_memory_for_itself_and_more_of_it_for_a_larger_machine() {
+        let says = |total: u64, available: u64, memory: u64| {
+            let meminfo =
+                format!("MemTotal: {total} kB\nMemFree: 1 kB\nMemAvailable: {available} kB\n");
+            left(&meminfo, memory)
         };
-        assert_eq!(says(8 << 20, 7 << 20), Some(7 * GIB - GIB / 2));
-        assert_eq!(says(2 << 20, 1 << 20), Some(GIB - KEPT));
-        // Whole chunks: 1025 KiB beyond them stay.
-        assert_eq!(says(2 << 20, (1 << 20) + 1025), Some(GIB - KEPT));
-        assert_eq!(says(2 << 20, 1024), Some(0));
-        assert_eq!(left("MemTotal: 1 kB\n"), None);
+        let whole = |bytes: u64| bytes / pages::CHUNK as u64 * pages::CHUNK as u64;
+        let own = pages::beside(6 * GIB);
+        assert_eq!(
+            says(8 << 20, 7 << 20, 6 * GIB),
+            Some(whole(7 * GIB - GIB / 4 - own))
+        );
+        assert_eq!(
+            says(2 << 20, 1 << 20, 6 * GIB),
+            Some(whole(GIB - KEPT - own))
+        );
+        assert_eq!(says(2 << 20, 1024, 6 * GIB), Some(0));
+        assert_eq!(left("MemTotal: 1 kB\n", GIB), None);
+        // Measured beside a server's part: 200 MiB for a machine of 1500 MiB, 410 for one of 6000, and 660 for one of
+        // 34304 that kept few of the other server's pages.
+        let mib = |memory: u64| pages::beside(memory << 20) >> 20;
+        assert!((200..280).contains(&mib(1500)), "{}", mib(1500));
+        assert!((410..480).contains(&mib(6000)), "{}", mib(6000));
+        assert!((660..1024).contains(&mib(34304)), "{}", mib(34304));
     }
 }
