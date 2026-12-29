@@ -37,7 +37,7 @@ enum { PAGE = 4096, WORDS = PAGE / 8, SCATTERED = 2048, BLOCK = 1 << 20, BLOCKS 
 static struct {
     uint64_t filled, checked, scattered, disk, network, rounds, wrong; /* bytes, but for the rounds */
 } did;
-static bool stop, told;
+static bool stop, told, ended;
 
 #define ADD(what, much) __atomic_add_fetch(&did.what, (much), __ATOMIC_RELAXED)
 #define READ(what) __atomic_load_n(&did.what, __ATOMIC_RELAXED)
@@ -271,6 +271,8 @@ static bool sends(int to, const void *at, size_t bytes)
 {
     for (const char *p = at; bytes;) {
         ssize_t sent = send(to, p, bytes, MSG_NOSIGNAL);
+        if (sent < 0 && errno == EINTR) /* told to come to its end: this one is seen through */
+            continue;
         if (sent <= 0)
             return false;
         p += sent;
@@ -283,6 +285,8 @@ static bool receives(int from, void *at, size_t bytes)
 {
     for (char *p = at; bytes;) {
         ssize_t got = recv(from, p, bytes, 0);
+        if (got < 0 && errno == EINTR)
+            continue;
         if (got <= 0)
             return false;
         p += got;
@@ -330,10 +334,27 @@ static void *listens(void *argument)
     }
 }
 
+/* Says every second how far the others are, also while they read everything once more at the end. */
+static void *tells(void *argument)
+{
+    double began = *(double *)argument, said = 0;
+
+    while (!__atomic_load_n(&ended, __ATOMIC_RELAXED)) {
+        usleep(100000);
+        double passed = now() - began;
+        if (passed - said >= 1) {
+            said = passed;
+            printf("check: %.1f s, filled %lu MiB, checked %lu MiB, uses %lu, wrong bytes %lu\n", passed,
+                   READ(filled) >> 20, READ(checked) >> 20, READ(checked) / PAGE, READ(wrong));
+        }
+    }
+    return NULL;
+}
+
 static int run(uint64_t mib, double seconds, int port, char *directory)
 {
-    pthread_t threads[64], all_over, on_disk, listening;
-    double began = now(), said = 0;
+    pthread_t threads[64], all_over, on_disk, listening, telling;
+    double began = now();
 
     memory.pages = mib * (1 << 20) / PAGE;
     memory.threads = sysconf(_SC_NPROCESSORS_ONLN);
@@ -348,21 +369,17 @@ static int run(uint64_t mib, double seconds, int port, char *directory)
         pthread_create(&threads[id], NULL, works_on_memory, (void *)(uintptr_t)id);
     pthread_create(&all_over, NULL, works_all_over, NULL);
     pthread_create(&on_disk, NULL, works_on_disk, directory);
+    pthread_create(&telling, NULL, tells, &began);
 
-    for (double passed = 0; passed < seconds && !__atomic_load_n(&told, __ATOMIC_RELAXED);) {
+    while (now() - began < seconds && !__atomic_load_n(&told, __ATOMIC_RELAXED))
         usleep(100000);
-        passed = now() - began;
-        if (passed - said >= 1) {
-            said = passed;
-            printf("check: %.1f s, filled %lu MiB, checked %lu MiB, uses %lu, wrong bytes %lu\n", passed,
-                   READ(filled) >> 20, READ(checked) >> 20, READ(checked) / PAGE, READ(wrong));
-        }
-    }
     __atomic_store_n(&stop, true, __ATOMIC_RELAXED);
     for (uint64_t id = 0; id < memory.threads; id++)
         pthread_join(threads[id], NULL);
     pthread_join(all_over, NULL);
     pthread_join(on_disk, NULL);
+    __atomic_store_n(&ended, true, __ATOMIC_RELAXED);
+    pthread_join(telling, NULL);
     printf("check: the end, filled %lu MiB, checked %lu MiB, rounds %lu, scattered %lu MiB, disk %lu MiB, network %lu KiB, "
            "wrong bytes %lu\n",
            READ(filled) >> 20, READ(checked) >> 20, READ(rounds), READ(scattered) >> 20, READ(disk) >> 20,
@@ -437,7 +454,7 @@ static int ask(const char *address, int port, double seconds)
         }
         usleep(200000);
     }
-    if (__atomic_load_n(&told, __ATOMIC_RELAXED) && with >= 0)
+    if (__atomic_load_n(&told, __ATOMIC_RELAXED) && (with >= 0 || (with = connects(address, port)) >= 0))
         sends(with, &(struct head){ .bytes = 0 }, sizeof(struct head));
     uint64_t kept = answered < MOST ? answered : MOST;
     qsort(took, kept, sizeof *took, by_length);

@@ -202,8 +202,13 @@ class Machine:
         self.asks = self.servers[0].start([BUILT / "check", "ask", MACHINE, 7000, seconds], "ask.txt")
 
     def finish(self):
-        """Has it come to its end before its time is over."""
+        """Has it come to its end before its time is over, with all of its memory read once more; whether it does."""
         self.asks.send_signal(signal.SIGTERM)
+        while self.runs.poll() is None:
+            if self.stands_still(60):
+                return False
+            time.sleep(0.2)
+        return True
 
     def lines(self, name):
         path = self.logs / name

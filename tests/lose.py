@@ -73,9 +73,7 @@ def lose(asked):
         for number in range(2, asked.servers + 1):
             lends_again(machine, number)
         time.sleep(5)
-        machine.finish()
-        machine.runs.wait(timeout=600)
-        results = machine.results()
+        results = machine.results() if machine.finish() else None
         if results is None:
             print(f"the machine did not come to its end: see {machine.logs}")
             return False

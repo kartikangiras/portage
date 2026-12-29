@@ -2,6 +2,7 @@
 """Shows a virtax machine that lives on several servers while it works, and lets you grow it, and kill its servers.
 
   sudo ./watch.py
+  sudo ./watch.py --servers 3 --machine 1200 --most 2736 --fill 2500
 
 Each square is a part of the machine's memory, in the colour of the server that it lies on. The machine starts on server 1
 alone. Its program fills all the memory that it finds, checks every byte of it again and again, writes files and answers
@@ -35,8 +36,9 @@ class View:
     def __init__(self, machine, asked):
         self.machine, self.asked = machine, asked
         self.began, self.told = time.time(), []
-        # What was done to each server, and whether it lends as far as the machine knows.
+        # What was done to each server, whether it lends as far as the machine knows, and the one that the keys are for.
         self.lost, self.lends = {}, {}
+        self.chosen = 2
         self.at = self.has = self.asks = None
         self.before = (0.0, 0, 0)
         self.rates = (0.0, 0.0)
@@ -105,16 +107,22 @@ class View:
         return f"  {mark} {STRONG}{name}{PLAIN}  {state:<16}{mib:>6} MiB   {full}"
 
     def keys(self):
-        words = {"g": f"grow to {self.asked.most} MiB", "k": "kill server 2", "f": "freeze it", "c": "cut its cable",
-                 "b": "bring it back", "q": "end"}
+        words = {"g": f"grow to {self.asked.most} MiB", "k": f"kill server {self.chosen}", "f": "freeze it",
+                 "c": "cut it off", "b": "bring it back", "q": "end"}
+        if self.asked.servers > 2:
+            words = {f"2-{self.asked.servers}": "server", **words}
         return "  " + "  ".join(f"\x1b[7m{key}{PLAIN} {does}" for key, does in words.items())
 
 
 def press(view, key):
-    """Does what the key stands for; False to end."""
+    """Does what the key stands for; False to end, as where no more keys come."""
     machine, asked = view.machine, view.asked
-    number = 2
-    if key == "g" and view.at and view.at["machine_mib"] < asked.most:
+    number = view.chosen
+    if not key:
+        return False
+    if key.isdigit() and 2 <= int(key) <= asked.servers:
+        view.chosen = int(key)
+    elif key == "g" and view.at and view.at["machine_mib"] < asked.most:
         view.tell(f"asked to grow to {asked.most} MiB")
         view.draw()
         view.tell(machine.grow(asked.most))
@@ -175,7 +183,6 @@ def ends(machine):
     if machine.runs.poll() is None and hasattr(machine, "asks"):
         print("the machine comes to its end, and all of its memory is read once more")
         machine.finish()
-        machine.runs.wait(timeout=600)
     results = machine.results()
     if results is None:
         print(f"the machine did not come to its end: see {machine.logs}")
