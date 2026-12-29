@@ -26,8 +26,13 @@ pub const CHUNK: usize = 2 << 20;
 pub const PER_CHUNK: u32 = (CHUNK / PAGE) as u32;
 /// The most pages brought here at once.
 pub const MOST: u32 = 128;
+/// What works through a chunk asks for its pages soon after each other: with no more than so many asks for others between.
+/// What needs one here and one there asks for pages of any chunk again too, some time.
+const SOON: u32 = 256;
 /// How many crossings a page brought here is kept: this many at first, and twice as many as the last time when it is
 /// needed again before that long has passed. A page that both servers need stays, and one that was needed once goes.
+/// Where the processors seldom cross, what is brought meanwhile counts: as many pages as are kept at most for so many
+/// crossings. What was needed long ago would stay otherwise, and what was brought just now would go for it.
 const KEPT: u64 = 64;
 const KEPT_MOST: u32 = 6;
 /// The most pages of the other server's that are kept here: one in so many of the machine's, within these bounds. Each
@@ -114,35 +119,38 @@ impl Run {
 /// How one thread goes through memory of the other server's.
 #[derive(Clone, Copy, Default)]
 struct Stream {
-    /// The page it last asked for, how far that was from the one before, and the one it asks for next if it goes on.
+    /// The page it last asked for, and how far that was from the one before.
     last: u32,
     step: i32,
+    /// How far from each other the pages were that it was brought then, and the one it asks for next if it goes on.
+    by: i32,
     next: u32,
     /// How often in a row it went on.
     run: u32,
 }
 
 impl Stream {
-    /// It asks for `page`: how far from each other the pages are that it is likely to need, and how many it needs.
+    /// It asks for `page`: how far from each other the pages are that it is likely to need, and how many it needs. What
+    /// is read of a file, or of a database, is seldom less than two.
     fn asks(&mut self, page: u32) -> (i32, u32) {
         let step = page.wrapping_sub(self.last).cast_signed();
-        let goes_on = page == self.next || step == self.step;
-        if page != self.next {
-            self.step = step;
-        }
-        self.last = page;
-        self.run = match goes_on && self.step != 0 {
+        let steps = step == self.step && step != 0;
+        self.run = match page == self.next || steps {
             true => self.run + 1,
             false => 0,
         };
+        if page != self.next {
+            self.by = if steps { step } else { 1 };
+        }
+        (self.last, self.step) = (page, step);
         let many = match self.run {
-            0 => 1,
+            0 => 2,
             1 => 4,
             2 => 16,
             3 => 64,
             _ => MOST,
         };
-        (self.step, if self.step == 1 { many } else { many.min(16) })
+        (self.by, if self.by == 1 { many } else { many.min(16) })
     }
 }
 
@@ -161,9 +169,9 @@ pub enum Choice {
 /// What was seen of a chunk of the other server's.
 #[derive(Clone, Copy)]
 struct Seen {
-    /// How many pages were brought for asks in it since the processors came here, for the `stay`th time.
+    /// How many pages were brought for asks in it, each soon after the one before, which was the `asked`th of all.
     fresh: u32,
-    stay: u32,
+    asked: u32,
     /// Whether the machine works through it, as far as is known, and how often it was in vain to go to it for that.
     much: bool,
     vain: u8,
@@ -171,7 +179,7 @@ struct Seen {
 
 const NOTHING_SEEN: Seen = Seen {
     fresh: 0,
-    stay: 0,
+    asked: 0,
     much: false,
     vain: 0,
 };
@@ -208,7 +216,12 @@ struct Table {
     streams: HashMap<i32, Stream>,
     /// The chunks this server took since the processors last left it, which the other does not know of yet.
     took: Vec<u32>,
+    /// How often something here asked for pages of the other server's.
+    asks: u32,
     crossings: u64,
+    /// How many pages were brought here to be kept, and how many of them count for a crossing.
+    brought: u64,
+    for_one: u64,
 }
 
 struct Stretch {
@@ -384,18 +397,25 @@ impl Table {
         Some(both)
     }
 
+    /// How many crossings there were, and what counts for one.
+    fn time(&self) -> u64 {
+        self.crossings + self.brought / self.for_one
+    }
+
     /// The crossing at which `page`, brought here now, goes back: what is needed `once`, as far as is known, goes as
     /// the processors next leave.
     fn keep(&mut self, page: u32, once: bool) -> u64 {
+        let now = self.time();
+        self.brought += u64::from(!once);
         let (kept, went) = (&mut self.kept[page as usize], self.went[page as usize]);
-        let away = self.crossings - u64::from(went);
+        let away = now - u64::from(went);
         let again = went != 0 && away <= KEPT << *kept;
         *kept = match again {
             true => (*kept + 1).min(KEPT_MOST as u8),
             false => 0,
         };
         match again || !once {
-            true => self.crossings + (KEPT << *kept),
+            true => now + (KEPT << *kept),
             false => 0,
         }
     }
@@ -410,7 +430,8 @@ impl Table {
         if over > 0 {
             order.select_nth_unstable(over - 1);
         }
-        let now = if sealed { 0 } else { self.crossings };
+        let time = self.time();
+        let now = if sealed { 0 } else { time };
         let goes = order.iter().enumerate();
         let pages: Vec<u32> = goes
             .filter(|(at, (until, _))| *at < over || *until <= now)
@@ -418,7 +439,7 @@ impl Table {
             .collect();
         for &page in &pages {
             self.remove(page);
-            self.went[page as usize] = self.crossings as u32;
+            self.went[page as usize] = time as u32;
         }
         pages
     }
@@ -482,7 +503,10 @@ impl Pages {
                 seen: vec![NOTHING_SEEN; chunks],
                 streams: HashMap::new(),
                 took: Vec::new(),
+                asks: 0,
                 crossings: 0,
+                brought: 0,
+                for_one: u64::from(most_kept(total)) / KEPT,
             }),
         })
     }
@@ -571,8 +595,8 @@ impl Pages {
             None => new = true,
             Some(_) => {}
         }
-        let stay = table.crossings as u32;
         let other = self.me.other();
+        table.asks = table.asks.wrapping_add(1);
         let stream = table.streams.entry(thread).or_default();
         let (step, likely) = stream.asks(page);
         let through = step == 1 && stream.run >= 4;
@@ -581,9 +605,10 @@ impl Pages {
             owner == Some(other) && table.seen[*at].much
         });
         let seen = &mut table.seen[chunk];
-        if seen.stay != stay {
-            (seen.stay, seen.fresh) = (stay, 0);
+        if table.asks.wrapping_sub(seen.asked) > SOON {
+            seen.fresh = 0;
         }
+        seen.asked = table.asks;
         if processor && !new {
             let fresh = seen.fresh >> seen.vain;
             seen.much |= through || fresh >= 96 || (beside && fresh >= 8);
@@ -592,7 +617,7 @@ impl Pages {
         let mut run = Run {
             first: page,
             count: likely,
-            step: if likely > 1 { step } else { 1 },
+            step,
         };
         let there = |page: u32| {
             let at = (page / PER_CHUNK) as usize;
@@ -623,11 +648,14 @@ impl Pages {
         most_kept(self.total)
     }
 
-    /// It was in vain that the processors went to the chunk of `page`: next time more has to speak for it.
+    /// It was in vain that the processors went to the chunk of `page`: next time more has to speak for it. What they
+    /// worked through before they do not work through now.
     pub fn in_vain(&self, page: u32) {
         let mut table = lock(&self.table);
-        if let Some(seen) = table.seen.get_mut((page / PER_CHUNK) as usize) {
+        for seen in &mut table.seen {
             seen.much = false;
+        }
+        if let Some(seen) = table.seen.get_mut((page / PER_CHUNK) as usize) {
             seen.vain = (seen.vain + 1).min(3);
         }
     }
@@ -754,6 +782,7 @@ impl Pages {
         let mut table = lock(&self.table);
         let table = &mut *table;
         table.crossings += 1;
+        table.asks = table.asks.wrapping_add(SOON);
         table.streams.clear();
         let changed = self.changed(&mut table.both);
         let mut dropped = table.go_back(false, self.most());
@@ -1269,21 +1298,51 @@ mod tests {
             .after();
             (step, count)
         };
-        asks(700);
-        assert_eq!(asks(701), (1, 1));
+        assert_eq!(asks(700), (1, 2));
         assert_eq!(asks(702), (1, 4));
         assert_eq!(asks(706), (1, 16));
         assert_eq!(asks(722), (1, 64));
         assert_eq!(asks(786), (1, MOST));
         // Somewhere else, in steps of its own.
-        assert_eq!(asks(5000).1, 1);
-        assert_eq!(asks(4872), (-128, 1));
+        assert_eq!(asks(5000), (1, 2));
+        assert_eq!(asks(4872), (1, 2));
         assert_eq!(asks(4744), (-128, 4));
         assert_eq!(asks(4232), (-128, 16));
         assert_eq!(asks(2184), (-128, 16));
         // The same page over and over is no step.
-        assert_eq!(asks(2184).1, 1);
-        assert_eq!(asks(2184).1, 1);
+        assert_eq!(asks(2184), (1, 2));
+        assert_eq!(asks(2184), (1, 2));
+    }
+
+    #[test]
+    fn a_chunk_is_worked_through_when_it_is_asked_for_again_and_again() {
+        let mut machine = Machine::new(2048 * MIB, 1024 * MIB, 1024 * MIB, 3);
+        let total = machine.pages[0].total;
+        lock(&machine.pages[0].table).owner.fill(Some(Who::Away));
+        let much = |machine: &Machine, page| match machine.pages[0].choose(page, 7, true) {
+            Choice::Bring { much, .. } => much,
+            other => panic!("{other:?}"),
+        };
+        // One page here and one there, a hundred times as many as a chunk takes to count as worked through.
+        for _ in 0..100_000 {
+            let page = machine.any(u64::from(total)) as u32;
+            assert!(!much(&machine, page));
+        }
+        // In two chunks alone, in any order.
+        assert!((0..200).any(|_| {
+            let page = 5 * PER_CHUNK + machine.any(u64::from(2 * PER_CHUNK)) as u32;
+            much(&machine, page)
+        }));
+        // In order, through all of it: each chunk is known by its first page then,
+        let mut page = 0;
+        while page < total {
+            much(&machine, page);
+            page = lock(&machine.pages[0].table).streams[&7].next;
+        }
+        assert!(much(&machine, 900 * PER_CHUNK) && much(&machine, 77 * PER_CHUNK));
+        // until it was in vain to go for one of them.
+        machine.pages[0].in_vain(77 * PER_CHUNK);
+        assert!(!much(&machine, 900 * PER_CHUNK) && !much(&machine, 78 * PER_CHUNK));
     }
 
     #[test]
@@ -1303,6 +1362,43 @@ mod tests {
         again(2 * KEPT, 4);
         // It was not needed for longer than it had been kept.
         again(4 * KEPT + 1, 1);
+    }
+
+    #[test]
+    fn what_is_brought_counts_as_crossings_do_where_there_are_few() {
+        let machine = Machine::new(8 * MIB, 4 * MIB, 4 * MIB, 1);
+        let mut table = lock(&machine.pages[0].table);
+        table.owner.fill(Some(Who::Away));
+        let bring = |table: &mut Table, page: u32| {
+            let until = table.keep(page, false);
+            table.add(
+                Both {
+                    page,
+                    until,
+                    still: 0,
+                },
+                false,
+            );
+        };
+        // Needed again and again, some time ago.
+        for _ in 0..4 {
+            bring(&mut table, 5);
+            table.crossings += 1;
+            table.go_back(false, 0);
+        }
+        bring(&mut table, 5);
+        let most = most_kept(KEPT_LEAST_PAGES);
+        for page in 6..6 + most {
+            bring(&mut table, page);
+        }
+        // It is still worth more than the first of those that were brought since,
+        let gone = table.go_back(false, most);
+        assert!(gone.contains(&6) && !gone.contains(&5) && !gone.contains(&(5 + most)));
+        // and stays no longer than many times as many as are kept.
+        for page in 0..(most << 4) {
+            table.keep(1500 + page % 500, false);
+        }
+        assert!(table.go_back(false, most).contains(&5));
     }
 
     #[test]
