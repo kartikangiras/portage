@@ -1,14 +1,14 @@
 # Two servers for machines and one control node: a machine that does not fit into worker-0 lives on worker-1 too.
 #
-#   ./release.sh ../../target/release/virtax-worker ../../target/release/virtax-vmm
+#   ./release.sh $bin/virtax-worker $bin/virtax-vmm
 #   python3 -m http.server 8099 &
-#   ../../target/release/virtax-install up cluster.toml
+#   $bin/virtax-install up cluster.toml
 #
 # Say your own addresses. Workers that share machines share a pool for their disks, over NVMe/TCP: ./pool.sh offers one
 # from a disk or a file of any Linux server, such as the control node.
 [release]
 url = "http://10.0.0.1:8099"
-version = "0.1.24-two-servers"
+version = "0.1.24-portage"
 
 [cluster]
 name_servers = ["1.1.1.1", "8.8.8.8"]
@@ -21,7 +21,7 @@ local = "/var/lib/virtax/storage"
 
 [cluster.worker.storage.target]
 paths = ["10.0.0.1:4420"]
-subsystem = "nqn.2026-12.example:two-servers"
+subsystem = "nqn.2026-12.example:portage"
 
 [cluster.worker.storage.pools.shared]
 nguid = "b5256452-81a0-4fcd-bc7f-f9270c952b94"
@@ -44,7 +44,7 @@ host_id = "ee7cf44e-dcdb-46e3-9602-b751be91a29f"
 name = "worker-1"
 ssh = "ubuntu@10.0.0.11"
 at = "10.0.0.11"
-# The one line that this branch adds.
+# The one line that Portage adds.
 lend = { to = "worker-0", memory = "24GiB" }
 
 [worker.storage.target]

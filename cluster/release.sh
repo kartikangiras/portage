@@ -1,14 +1,14 @@
 #!/bin/bash
-# release.sh WORKER VMM [VERSION]: a release of virtax for virtax-install to take, with the worker and the vmm of this branch.
+# release.sh WORKER VMM [VERSION]: a release of virtax for virtax-install to take, with Portage's worker and vmm.
 #
-# Everything else in it is virtax's own release 0.1.24, which this branch stands on, fetched from where virtax-install
+# Everything else in it is virtax's own release 0.1.24, which Portage stands on, fetched from where virtax-install
 # fetches it and checked against its sums. The release is made in the folder releases/ beside this file; serve this
 # folder to the servers and say its address under [release] in the cluster file. A later build needs a VERSION of its own
-# there and here, such as 0.1.24-two-servers.2: the servers take a version only once.
+# there and here, such as 0.1.24-portage.2: the servers take a version only once.
 set -euo pipefail
 [ $# = 2 ] || [ $# = 3 ] || { sed -n '2,9s/^# \?//p' "$0" >&2; exit 2; }
 worker=$(realpath "$1") vmm=$(realpath "$2")
-base=0.1.24 version=${3:-0.1.24-two-servers} arch=$(uname -m)
+base=0.1.24 version=${3:-0.1.24-portage} arch=$(uname -m)
 from=https://storage.googleapis.com/virtax-releases/releases/$base
 out=$(realpath "$(dirname "$0")")/releases/$version
 server=virtax-server-linux-$arch.tar.gz

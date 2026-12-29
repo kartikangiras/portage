@@ -1,6 +1,6 @@
 # What the programs printed
 
-These are the outputs of the runs on 28 and 29 December 2026, as the programs wrote them. Only the names and addresses of the two servers are replaced, and lines about the start of Linux are left out. The database ran on the 29th with the code as it is here. The long run, the language model and the harder cases ran on the 28th, before the last changes to when the processors cross and which pages stay. Some of them ran again on the 29th. [`try/run.py`](../try/run.py) grew out of the scripts for the machine that checks every byte, and prints the same things more briefly.
+These are the outputs of the runs on 28 and 29 December 2026, as the programs wrote them. Only the names and addresses of the two servers are replaced, and lines about the start of Linux are left out. The database ran on the 29th with the code as it is here. The long run, the language model and the harder cases ran on the 28th, before the last changes to when the processors cross and which pages stay. Some of them ran again on the 29th. [`tests/run.py`](../tests/run.py) grew out of the scripts for the machine that checks every byte, and prints the same things more briefly.
 
 | File | What it is |
 |---|---|
@@ -8,7 +8,7 @@ These are the outputs of the runs on 28 and 29 December 2026, as the programs wr
 | [`database-one-server.txt`](database-one-server.txt) | The same with fewer accounts, on the larger server alone |
 | [`database.json`](database.json) | What the pictures of that hour are drawn from |
 | [`vx-session.txt`](vx-session.txt) | What was typed on the two servers and what virtax answered: it refuses the machine, gets the one line, and starts it |
-| [`long-run.txt`](long-run.txt) | The long run on two servers |
+| [`long-run.txt`](long-run.txt) | The long run on two servers. The program `portage-try` was still called `wide-try` |
 | [`long-run-one-server.txt`](long-run-one-server.txt) | The same machine with virtax 0.1.24 on one of them |
 | [`long-run.json`](long-run.json) | What the pictures of the long run are drawn from |
 | [`language-model.txt`](language-model.txt) | The language model. `one` is one server with room for all of it, `two` is two servers with 2,000 MiB each. A 2 after that means two processors. `o4` and `f4` have four, on one server and on two halves of one. `one-small` is the smaller machine that reads from the disk, and `one-over` the one that was killed. |
