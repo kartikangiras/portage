@@ -1,7 +1,7 @@
 virtax's worker counts the memory that is lent, and tells its monitors of it.
 
 diff --git a/worker/bin/src/main.rs b/worker/bin/src/main.rs
-index f40126d1e..37deb0039 100644
+index f40126d1e..96b2e01dd 100644
 --- a/worker/bin/src/main.rs
 +++ b/worker/bin/src/main.rs
 @@ -8,6 +8,7 @@ mod ending;
@@ -12,7 +12,7 @@ index f40126d1e..37deb0039 100644
  mod link;
  #[cfg(test)]
  mod machines_held;
-@@ -180,6 +181,17 @@ struct NodeFlags {
+@@ -180,6 +181,18 @@ struct NodeFlags {
      scratch: Option<PathBuf>,
      #[arg(long, default_value = control::AT)]
      control: PathBuf,
@@ -23,18 +23,25 @@ index f40126d1e..37deb0039 100644
 +    /// that moves. x86-64 only
 +    #[arg(long, conflicts_with = "borrow")]
 +    lend: Option<lent::Lent>,
-+    /// What another worker lends to this one, as its --lend says it: a machine
-+    /// larger than what this worker has left then lives on both. x86-64 only
++    /// What another worker lends to this one, as its --lend says it, once for
++    /// each that does: a machine larger than what this worker has left then
++    /// lives on them too. x86-64 only
 +    #[arg(long)]
-+    borrow: Option<lent::Lent>,
++    borrow: Vec<lent::Lent>,
      #[arg(long, default_value = HELD)]
      held: PathBuf,
      #[arg(long, default_value = TAPS)]
-@@ -1189,6 +1201,11 @@ async fn serve<C: cluster::Cluster>(
+@@ -1189,6 +1202,17 @@ async fn serve<C: cluster::Cluster>(
          flags.assets.clone(),
      );
      let seen_vmms = paths.vmms.clone();
 +    let key = lent::key(nodes.common().node_key.as_ref());
++    // What other workers hold of this one's machines, once more.
++    let keep = paths.held.with_file_name("lent");
++    if !flags.borrow.is_empty() {
++        std::fs::create_dir_all(&keep)
++            .with_context(|| format!("cannot make {}", keep.display()))?;
++    }
 +    let lends = flags.lend.map(|lent| {
 +        let beside = paths.vmms.parent().unwrap_or(&paths.vmms).to_owned();
 +        (paths.vmm.clone(), beside, lent)
@@ -42,19 +49,19 @@ index f40126d1e..37deb0039 100644
      let processes = Arc::new(vmm::Program {
          program: paths.vmm.clone(),
          blocks: paths.blocks.clone(),
-@@ -1257,6 +1274,7 @@ async fn serve<C: cluster::Cluster>(
+@@ -1257,6 +1281,7 @@ async fn serve<C: cluster::Cluster>(
      .with_guests(guests)
      .with_longest(usize::try_from(own.longest())?)
      .with_move_way(own.move_way)
-+    .with_borrowed(flags.borrow, key)
++    .with_borrowed(flags.borrow.clone(), keep, key)
      .with_stills(move_still, move_still_at_most)
      .with_landing(landing)
      .with_held_by_deletes(held_by_deletes)
-@@ -1287,6 +1305,10 @@ async fn serve<C: cluster::Cluster>(
+@@ -1287,6 +1312,10 @@ async fn serve<C: cluster::Cluster>(
          None => worker,
      };
      let worker = worker.answering(asked);
-+    lent::told(flags.lend, flags.borrow)?;
++    lent::told(flags.lend, &flags.borrow)?;
 +    if let Some((program, beside, lent)) = lends {
 +        tokio::spawn(lent::lend(program, beside, lent, key, stop.clone()));
 +    }
@@ -99,20 +106,19 @@ index 643f669a2..4f571888a 100644
      }
  
 diff --git a/worker/bin/src/work.rs b/worker/bin/src/work.rs
-index 6cd133fb1..c136d8ec2 100644
+index 6cd133fb1..9a5023ec9 100644
 --- a/worker/bin/src/work.rs
 +++ b/worker/bin/src/work.rs
-@@ -1200,6 +1200,9 @@ struct Shared<C, P> {
+@@ -1200,6 +1200,8 @@ struct Shared<C, P> {
      /// what a move's round 0 into that worker is judged against.
      recent_rates: Mutex<BTreeMap<NodeName, std::collections::VecDeque<f64>>>,
      move_connections: virtax_cluster::configuration::MoveConnections,
-+    /// What another worker lends to this one, if one does, and what the two
-+    /// prove to each other that they know.
-+    borrowed: Option<(crate::lent::Lent, virtax_vmm::proof::Key)>,
++    /// What other workers lend to this one, if any do.
++    borrowed: Option<crate::lent::Borrowed>,
      /// Set once this worker's storage server could not let a disk go as it
      /// is: from then on a move switches the old way, through a point.
      cannot_release: AtomicBool,
-@@ -3173,8 +3176,10 @@ async fn holding(orders: &mut Orders) -> anyhow::Result<Holding> {
+@@ -3173,8 +3175,10 @@ async fn holding(orders: &mut Orders) -> anyhow::Result<Holding> {
      Ok(match answer.holding {
          Some(vmm::holding_answer::Holding::Busy(busy)) => {
              let held = busy.holding.context("a busy vmm named no machine")?;
@@ -124,7 +130,7 @@ index 6cd133fb1..c136d8ec2 100644
                  phase(busy.phase)?,
                  alter::Has::from(&held),
                  busy.boots,
-@@ -3261,6 +3266,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
+@@ -3261,6 +3265,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                  maybe_slowed: Mutex::new(BTreeSet::new()),
                  recent_rates: Mutex::new(BTreeMap::new()),
                  move_connections: virtax_cluster::configuration::MoveConnections::default(),
@@ -132,25 +138,28 @@ index 6cd133fb1..c136d8ec2 100644
                  cannot_release: AtomicBool::new(false),
                  coming_disks: Mutex::new(BTreeMap::new()),
                  deleting: Arc::new(Mutex::new(deleting::Deleting::resuming(&kept_deleting))),
-@@ -3340,6 +3346,17 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
+@@ -3340,6 +3345,20 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
          self
      }
  
-+    /// What another worker lends to this one: a machine that does not fit into
-+    /// what this one has left lives on both.
++    /// What other workers lend to this one: a machine that does not fit into
++    /// what this one has left lives on them too. In `keep` it has what they
++    /// hold of it once more.
 +    pub fn with_borrowed(
 +        mut self,
-+        borrowed: Option<crate::lent::Lent>,
++        lent: Vec<crate::lent::Lent>,
++        keep: PathBuf,
 +        key: virtax_vmm::proof::Key,
 +    ) -> Self {
-+        self.shared_mut().borrowed = borrowed.map(|lent| (lent, key));
++        let borrowed = crate::lent::Borrowed { lent, keep, key };
++        self.shared_mut().borrowed = Some(borrowed).filter(|borrowed| !borrowed.lent.is_empty());
 +        self
 +    }
 +
      /// How machines move away from this worker: straight, in rounds, unless
      /// given.
      /// Shares with whoever else asks this worker of its machines which ones
-@@ -6514,6 +6531,7 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
+@@ -6514,6 +6533,7 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
      }
  
      fn sockets_remove(&self, id: &MachineId) {
@@ -158,18 +167,16 @@ index 6cd133fb1..c136d8ec2 100644
          self.parts
              .sockets
              .write()
-@@ -7248,6 +7266,14 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
+@@ -7248,6 +7268,12 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
                      })
                      .collect(),
                  memory: Some(memory_name(id)),
 +                // Its vmm finds whether the machine fits into what this worker
-+                // has left: one that does not lives on the other one too.
-+                wide: self.borrowed.map(|(lent, key)| vmm::Wide {
-+                    at: lent.at.to_string(),
-+                    home: None,
-+                    away: lent.memory,
-+                    key: key.bytes().to_vec(),
-+                }),
++                // has left: one that does not lives on others too.
++                wide: self
++                    .borrowed
++                    .as_ref()
++                    .map(crate::lent::Borrowed::to_a_machine),
                  files: Vec::new(),
                  state: state.map(|saved| vmm::Saved {
                      bytes: saved.0.clone(),
@@ -177,7 +184,7 @@ index 6cd133fb1..c136d8ec2 100644
          // Not made while the host has too little memory for it: not a
          // failure, which would be tried only so many times, but a wait,
          // looked at again at every pass and said on the machine meanwhile.
-+        // One that starts anew may live on the worker that lends to this one too.
++        // One that starts anew may live on the workers that lend to this one too.
 +        let own = match from.is_none() && switched.is_none() {
 +            true => crate::lent::needs(wanted.shape.memory),
 +            false => wanted.shape.memory,

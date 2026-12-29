@@ -1,30 +1,45 @@
 //! The server that lends its memory and its processors to a machine of another's.
 //!
 //! It has the machine's memory laid out as its home does, the same processors, and none of its devices: what the
-//! machine asks of one goes home, and most of it takes the processors along.
+//! machine asks of one goes home, and most of it takes the processors along. What the machine writes into this server's
+//! own memory goes home as the processors do, for the home's disk, so that this server can be lost at any time. KVM notes
+//! what that is, and they go home for it before it is too much, or after some time.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::Duration;
 
 use anyhow::Context;
-use kvm_ioctls::{Kvm, VcpuFd};
+use kvm_bindings::{
+    KVM_CAP_MANUAL_DIRTY_LOG_PROTECT2, KVM_DIRTY_LOG_MANUAL_PROTECT_ENABLE, kvm_enable_cap,
+};
+use kvm_ioctls::{Kvm, VcpuFd, VmFd};
 
-use vm_memory::GuestMemoryBackend;
+use vm_memory::{GuestMemoryBackend, GuestMemoryMmap, GuestMemoryRegion};
 
 use super::carried::{self, Carrier};
+use super::home::{END, READ, WRITE};
 use super::link::{self, In, Link, Out, now};
-use super::pages::Who;
-use super::{
-    CLOCK, COME, Counts, END, Laid, Lying, Place, READ, Side, State, Touch, WRITE, Where, Why,
-    Wide, lay_as, left, lock, spawn,
+use super::pages::{DISK, HOME, LENDS, PAGE, Pages, Place};
+use super::side::{
+    self, Beside, CLOCK, COME, Counts, Line, Side, State, Touch, Trouble, Where, Why, attend, spawn,
 };
+use super::{Laid, Lying, Wide, lay_as, left, lock};
 use crate::assets::Mapping;
 use crate::proof::Key;
 use crate::vm::bus::{Bus, Device, shared};
 use crate::vm::vcpu::{Buses, Gate, Processors, Wanted};
 use crate::vm::{Ending, arch, memory};
+
+/// How long the processors stay here at most before what they wrote goes home, in seconds, when the home keeps it; and
+/// how often it is looked how much that is.
+const STAYS: f64 = 2.0;
+const LOOKS: f64 = 0.02;
+/// How long the machine's home may say nothing before it is taken for gone.
+const SILENCE: Duration = Duration::from_secs(5);
 
 /// Whether a machine lives here now, and whether it is the last that this program lends to.
 static LIVES: AtomicBool = AtomicBool::new(false);
@@ -60,16 +75,94 @@ pub fn lend(at: SocketAddr, most: u64, key: Key) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What KVM notes of the machine's writes into its memory here.
+struct Log {
+    vm: Arc<VmFd>,
+    /// How large each slot is, in bytes.
+    slots: Vec<usize>,
+    /// What was written as it was last looked at, and is not cleared yet.
+    written: Mutex<Vec<Vec<u64>>>,
+}
+
+/// The kernel's ioctl that forgets writes which were heard of (KVM_CLEAR_DIRTY_LOG), and what it takes.
+const CLEAR: libc::c_ulong = 0xc018_aec0;
+
+#[repr(C)]
+struct Clear {
+    slot: u32,
+    pages: u32,
+    first: u64,
+    written: *const u64,
+}
+
+impl Log {
+    /// Has KVM say what is written into the slots of `guest`, which are given to it after that, and note it anew only
+    /// when it is told so: nothing gets lost between the two.
+    fn of(vm: &Arc<VmFd>, guest: &GuestMemoryMmap) -> anyhow::Result<Self> {
+        let mut cap = kvm_enable_cap {
+            cap: KVM_CAP_MANUAL_DIRTY_LOG_PROTECT2,
+            ..Default::default()
+        };
+        cap.args[0] = u64::from(KVM_DIRTY_LOG_MANUAL_PROTECT_ENABLE);
+        vm.enable_cap(&cap)
+            .context("this host's KVM does not say what is written")?;
+        let slots = guest.iter().map(|region| region.len() as usize);
+        Ok(Self {
+            vm: vm.clone(),
+            slots: slots.collect(),
+            written: Mutex::default(),
+        })
+    }
+
+    fn look(&self) -> anyhow::Result<Vec<Vec<u64>>> {
+        let slots = self.slots.iter().enumerate();
+        let looks = slots.map(|(slot, size)| self.vm.get_dirty_log(slot as u32, *size));
+        let looks = looks.collect::<Result<_, _>>();
+        looks.context("KVM does not say what was written")
+    }
+
+    /// How many pages were written since that was last cleared.
+    fn pages(&self) -> anyhow::Result<u64> {
+        let looked = self.look()?;
+        let words = looked.iter().flatten();
+        Ok(words.map(|word| u64::from(word.count_ones())).sum())
+    }
+
+    fn clear(&self) -> anyhow::Result<()> {
+        let written = std::mem::take(&mut *lock(&self.written));
+        for (slot, written) in written.iter().enumerate() {
+            if written.iter().all(|word| *word == 0) {
+                continue;
+            }
+            let clear = Clear {
+                slot: slot as u32,
+                pages: u32::try_from(self.slots[slot] / PAGE)?,
+                first: 0,
+                written: written.as_ptr(),
+            };
+            // SAFETY: the structure is what the ioctl takes, and the bitmap it points to has a bit for each page.
+            if unsafe { libc::ioctl(self.vm.as_raw_fd(), CLEAR, &raw const clear) } != 0 {
+                return Err(std::io::Error::last_os_error()).context("KVM forgets no writes");
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Built {
     kvm: Kvm,
-    vm: Arc<kvm_ioctls::VmFd>,
+    vm: Arc<VmFd>,
     /// Kept mapped for as long as the machine's processors may run on it.
-    guest: vm_memory::GuestMemoryMmap,
+    guest: GuestMemoryMmap,
     laid: Laid,
     vcpus: Vec<VcpuFd>,
     msrs: Vec<u32>,
     /// Where the machine is shown something beside its memory, and how many bytes.
     shown: (u64, u64),
+    place: Place,
+    /// What is written here, when the home's disk is to have it, and how much of that it may lack, in bytes.
+    log: Option<Log>,
+    behind: u64,
 }
 
 /// The most that a machine is shown beside its memory.
@@ -85,7 +178,13 @@ fn build(hello: &[u8], most: u64) -> anyhow::Result<Built> {
         link::SPOKEN
     );
     let size = read.long()?;
-    let (home, away) = (read.long()?, read.long()?);
+    let place = Place::try_from(read.word()?)?;
+    anyhow::ensure!(
+        (LENDS..DISK).contains(&place),
+        "no server that lends has the number {place}"
+    );
+    let away = read.long()?;
+    let (kept, behind) = (read.word()? != 0, read.long()?);
     anyhow::ensure!(
         away <= most,
         "this server lends at most {} MiB, and the machine asks for {}",
@@ -107,8 +206,9 @@ fn build(hello: &[u8], most: u64) -> anyhow::Result<Built> {
     let vm = Arc::new(kvm.create_vm().context("cannot create a virtual machine")?);
     carried::stay_when_idle(&vm)?;
     let made = memory::make(&memory::Backing::Plain, size, 0)?;
-    let laid = lay_as(Who::Away, &made.guest, home, away, None)?;
-    memory::register(&vm, &made.guest)?;
+    let laid = lay_as(place, &made.guest, away, &[(HOME, size)])?;
+    let log = kept.then(|| Log::of(&vm, &made.guest)).transpose()?;
+    memory::register(&vm, &made.guest, log.is_some())?;
     let irqchip = arch::create(&vm, crate::fitting::InterruptController::GicV3, cpus)?;
     let vcpus = (0..cpus)
         .map(|id| {
@@ -136,6 +236,9 @@ fn build(hello: &[u8], most: u64) -> anyhow::Result<Built> {
         vcpus,
         msrs,
         shown,
+        place,
+        log,
+        behind,
     })
 }
 
@@ -150,6 +253,9 @@ fn one(cross: TcpStream, listener: &TcpListener, most: u64, key: Key) -> anyhow:
         vcpus,
         msrs,
         shown: (at, bytes),
+        place,
+        log,
+        behind,
     } = match build(hello, most) {
         Ok(built) => built,
         Err(error) => {
@@ -159,7 +265,7 @@ fn one(cross: TcpStream, listener: &TcpListener, most: u64, key: Key) -> anyhow:
             return Err(error);
         }
     };
-    let carrier = Carrier::new(msrs.clone(), &vcpus[0])?;
+    let carrier = Carrier::of(msrs.clone(), carried::hertz(&vcpus[0])?);
     {
         let mut taken = Out::default();
         taken.words(&msrs);
@@ -207,31 +313,37 @@ fn one(cross: TcpStream, listener: &TcpListener, most: u64, key: Key) -> anyhow:
     });
     let count = vcpus.len();
     let processors = Arc::new(Processors::start(gate, vcpus, buses, endings.clone())?);
-    let cut = link.cutter()?;
+    let line = Line::new(HOME, link, carrier, -ahead)?;
+    let log = log.map(Arc::new);
     let side = Arc::new(Side {
-        me: Who::Away,
-        pages: laid.pages.clone(),
+        me: place,
+        pages: laid.pages,
         vm,
-        carrier,
         processors: processors.clone(),
         threads: laid.threads,
-        link,
-        ahead: AtomicU64::new((-ahead).to_bits()),
+        lines: Mutex::new(vec![line.clone()]),
+        keeper: None,
         left_at: Mutex::default(),
-        place: Box::new(Away { touches }),
-        state: Mutex::new(State::new(Where::There)),
+        beside: Box::new(Away {
+            touches,
+            log: log.clone(),
+        }),
+        state: Mutex::new(State::new(Where::There(HOME))),
         changed: Condvar::new(),
         crossing: Mutex::new(()),
         serving: Mutex::new(()),
         hunger: Mutex::default(),
         counts: Counts::default(),
-        trace: super::trace(),
+        trace: side::trace(),
         endings,
+        running: Mutex::default(),
     });
     let _ = laid.side.set(Arc::downgrade(&side));
     tracing::info!(
         processors = count,
+        place,
         answers_us = (answered * 1e6) as u64,
+        kept = log.is_some(),
         seals = side.pages.seals(),
         "this server lends to a machine"
     );
@@ -247,20 +359,18 @@ fn one(cross: TcpStream, listener: &TcpListener, most: u64, key: Key) -> anyhow:
                 }
             })?
     };
-    let running = vec![
-        laid.watch,
-        spawn("portage-leave", &side, Side::leaves)?,
-        spawn("portage-arrive", &side, Side::arrives)?,
-        spawn("portage-give", &side, Side::gives)?,
-        spawn("portage-call", &side, called)?,
-    ];
     let wide = Wide {
         side: side.clone(),
         stop: laid.stop,
-        cut: Box::new(cut),
-        running,
-        pages: laid.pages,
+        watch: Some(laid.watch),
     };
+    spawn("portage-leave", &side, |side| side.leaves())?;
+    attend("portage-arrive", &side, &line, Side::arrives)?;
+    attend("portage-give", &side, &line, Side::gives)?;
+    attend("portage-call", &side, &line, called)?;
+    if let Some(log) = log {
+        spawn("portage-due", &side, move |side| due(side, &log, behind))?;
+    }
     side.until_ended();
     drop(wide);
     let _ = side
@@ -271,47 +381,79 @@ fn one(cross: TcpStream, listener: &TcpListener, most: u64, key: Key) -> anyhow:
     Ok(())
 }
 
+/// Has the processors go home when they were here for long, or wrote so much that is nowhere else, `behind` bytes.
+fn due(side: &Side, log: &Log, behind: u64) -> anyhow::Result<()> {
+    while side.lives(LOOKS) {
+        let here = {
+            let state = lock(&side.state);
+            (state.place == Where::Here).then_some(state.since)
+        };
+        let Some(since) = here else {
+            continue;
+        };
+        if now() - since > STAYS || log.pages()? * PAGE as u64 > behind {
+            side.ask_to_go(Why::Due);
+        }
+    }
+    Ok(())
+}
+
 /// Hears the machine's home call the processors, ask what time it is here, or say that the machine has ended.
-fn called(side: &Side) -> anyhow::Result<()> {
-    let mut call = lock(&side.link.call).try_clone()?;
+fn called(side: &Side, line: &Arc<Line>) -> Result<(), Trouble> {
+    let mut call = lock(&line.link.call).try_clone()?;
+    call.set_read_timeout(Some(SILENCE))?;
     let mut word = [0; 9];
     loop {
-        call.read_exact(&mut word)
-            .context("the machine's home is gone")?;
-        if word[0] == CLOCK {
-            call.write_all(&now().to_le_bytes())
-                .context("the machine's home is gone")?;
-            continue;
-        }
-        let stay = u64::from_le_bytes(word[1..].try_into()?);
-        if word[0] == COME {
-            let here = {
-                let mut state = lock(&side.state);
-                state.called = stay;
-                state.came == stay && state.place == Where::Here
-            };
-            if here {
-                side.ask_to_go(Why::Called);
+        let gone = |error: std::io::Error| {
+            line.lost(anyhow::Error::from(error).context("the machine's home is gone"))
+        };
+        call.read_exact(&mut word).map_err(gone)?;
+        match word[0] {
+            CLOCK => call.write_all(&now().to_le_bytes()).map_err(gone)?,
+            COME => {
+                let mut stay = [0; 8];
+                stay.copy_from_slice(&word[1..]);
+                side.called(u64::from_le_bytes(stay));
             }
-            continue;
+            _ => {
+                side.end();
+                return Ok(());
+            }
         }
-        lock(&side.state).place = Where::Ended;
-        side.changed.notify_all();
-        return Ok(());
     }
 }
 
 struct Away {
     touches: Arc<Mutex<Vec<Touch>>>,
+    log: Option<Arc<Log>>,
 }
 
-impl Place for Away {
+impl Beside for Away {
     fn still(&self) -> anyhow::Result<bool> {
         Ok(false)
     }
 
     fn touches(&self) -> Vec<Touch> {
         std::mem::take(&mut *lock(&self.touches))
+    }
+
+    fn wrote(&self, pages: &Pages) -> anyhow::Result<Vec<u32>> {
+        let Some(log) = &self.log else {
+            return Ok(Vec::new());
+        };
+        let written = log.look()?;
+        let slots = written.iter().enumerate();
+        let wrote = pages.alone(slots.flat_map(|(slot, written)| pages.of_slot(slot, written)));
+        *lock(&log.written) = written;
+        Ok(wrote)
+    }
+
+    fn heard(&self) -> anyhow::Result<()> {
+        self.log.as_ref().map_or(Ok(()), |log| log.clear())
+    }
+
+    fn undo(&self) -> anyhow::Result<()> {
+        Ok(())
     }
 
     fn again(&self, _touches: Vec<Touch>, go: &dyn Fn()) {

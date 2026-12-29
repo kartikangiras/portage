@@ -1,4 +1,4 @@
-//! What the two servers a machine lives on say to each other, and over what.
+//! What a machine's home and a server that lends to it say to each other, and over what.
 
 use std::io::{self, IoSlice, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -8,12 +8,15 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 
+use super::keeper::{self, Contents, Piece};
+use super::pages::{self, Run};
 use crate::proof::Key;
 
 /// What both servers' vmms speak: one of another build is refused as the machine starts.
-pub const SPOKEN: u32 = 3;
-/// How long the lending server may take to answer as a machine starts.
-const PATIENCE: Duration = Duration::from_secs(60);
+pub const SPOKEN: u32 = 4;
+/// How long the lending server may take to answer as a machine starts, and one that was lost and is asked again.
+pub const PATIENCE: Duration = Duration::from_secs(60);
+pub const AGAIN: Duration = Duration::from_secs(4);
 /// How long whoever connects to the lending server may take to prove that it is of the same cluster.
 const PROVES: Duration = Duration::from_secs(5);
 
@@ -93,10 +96,7 @@ impl<'a> In<'a> {
     }
 }
 
-/// Sends one message, whole: what was written of it, and `rest` as it lies.
-pub fn send(mut to: &TcpStream, message: &Out, rest: &[u8]) -> io::Result<()> {
-    let length = ((message.0.len() + rest.len()) as u64).to_le_bytes();
-    let mut left = &mut [&length[..], &message.0, rest].map(IoSlice::new)[..];
+fn write_all(mut to: &TcpStream, mut left: &mut [IoSlice<'_>]) -> io::Result<()> {
     while !left.is_empty() {
         match to.write_vectored(left) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
@@ -108,17 +108,161 @@ pub fn send(mut to: &TcpStream, message: &Out, rest: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Sends one message, whole: what was written of it, and `rest` as it lies.
+pub fn send(to: &TcpStream, message: &Out, rest: &[u8]) -> io::Result<()> {
+    let length = ((message.0.len() + rest.len()) as u64).to_le_bytes();
+    let said = &mut [&length[..], &message.0, rest].map(IoSlice::new)[..];
+    write_all(to, said)
+}
+
 /// The next message, whole, read into `into`, which only ever grows.
 pub fn receive<'a>(mut from: &TcpStream, into: &'a mut Vec<u8>) -> io::Result<&'a [u8]> {
     let mut length = [0; 8];
     from.read_exact(&mut length)?;
-    let length = usize::try_from(u64::from_le_bytes(length)).map_err(io::Error::other)?;
+    receive_rest(from, u64::from_le_bytes(length), into)
+}
+
+fn receive_rest<'a>(
+    mut from: &TcpStream,
+    length: u64,
+    into: &'a mut Vec<u8>,
+) -> io::Result<&'a [u8]> {
+    let length = usize::try_from(length).map_err(io::Error::other)?;
     if into.len() < length {
         into.resize(length, 0);
     }
     let message = &mut into[..length];
     from.read_exact(message)?;
     Ok(message)
+}
+
+/// Marks what is no message but pages: more than any message is long.
+const PAGES: u64 = 1 << 63;
+
+/// Sends `pages`, which lie in `pieces`, each whole.
+pub fn send_pages(to: &TcpStream, pages: &[u32], pieces: &[IoSlice<'_>]) -> io::Result<()> {
+    let mut head = Vec::with_capacity(8 + pages.len() * 4);
+    head.extend_from_slice(&(PAGES | pages.len() as u64).to_le_bytes());
+    for page in pages {
+        head.extend_from_slice(&page.to_le_bytes());
+    }
+    let mut said = vec![IoSlice::new(&head)];
+    said.extend_from_slice(pieces);
+    write_all(to, &mut said)
+}
+
+fn receive_pages(mut from: &TcpStream, count: usize) -> io::Result<Piece> {
+    if count > keeper::PIECE {
+        return Err(io::Error::other(format!("{count} pages come at once")));
+    }
+    let mut words = vec![0; count * 4];
+    from.read_exact(&mut words)?;
+    let words = words.as_chunks::<4>().0.iter();
+    let pages = words.map(|word| u32::from_le_bytes(*word)).collect();
+    let mut contents = Contents::new(count);
+    from.read_exact(&mut contents)?;
+    Ok(Piece { pages, contents })
+}
+
+/// What comes over the connection that the processors take.
+pub enum Came<'a> {
+    /// Pages of the lending server's own, as they are: its home keeps them once the processors are there.
+    Own(Piece),
+    Processors(&'a [u8]),
+}
+
+pub fn comes<'a>(mut from: &TcpStream, into: &'a mut Vec<u8>) -> io::Result<Came<'a>> {
+    let mut length = [0; 8];
+    from.read_exact(&mut length)?;
+    let length = u64::from_le_bytes(length);
+    match length & PAGES {
+        0 => receive_rest(from, length, into).map(Came::Processors),
+        _ => receive_pages(from, (length & !PAGES) as usize).map(Came::Own),
+    }
+}
+
+/// What one server asks of the other's memory.
+#[derive(Debug)]
+pub enum Asked {
+    /// Pages: `new` when their chunk belongs to nobody yet.
+    Give { run: Run, new: bool },
+    /// To have these for its own from now on, which the asking one may have too.
+    Have { piece: Piece, both: bool },
+}
+
+impl std::fmt::Debug for Piece {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Piece({} pages)", self.pages.len())
+    }
+}
+
+const GIVE: u32 = 0;
+const GIVE_NEW: u32 = 1;
+const HAVE: u32 = 2;
+const HAVE_TOO: u32 = 3;
+
+fn ask(kind: u32, run: Run) -> [u8; 16] {
+    let mut request = [0; 16];
+    let words = [kind, run.first, run.count, run.step.cast_unsigned()];
+    for (into, word) in request.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+        *into = word.to_le_bytes();
+    }
+    request
+}
+
+/// Asks for the pages of `run`, which come one after another.
+pub fn ask_for(mut with: &TcpStream, run: Run, new: bool, into: &mut [u8]) -> io::Result<()> {
+    with.write_all(&ask(if new { GIVE_NEW } else { GIVE }, run))?;
+    with.read_exact(into)
+}
+
+/// Has the other server have the pages of `piece` for its own, `both` when they stay here too; back once it has.
+pub fn give_away(mut with: &TcpStream, piece: &Piece, both: bool) -> io::Result<()> {
+    let count = piece.pages.len() as u32;
+    let (first, step) = (0, 0);
+    let kind = if both { HAVE_TOO } else { HAVE };
+    let mut head = ask(kind, Run { first, count, step }).to_vec();
+    for page in &piece.pages {
+        head.extend_from_slice(&page.to_le_bytes());
+    }
+    let said = &mut [IoSlice::new(&head), IoSlice::new(&piece.contents)];
+    write_all(with, said)?;
+    with.read_exact(&mut [0; 1])
+}
+
+/// The next that the other server asks.
+pub fn asked(mut from: &TcpStream) -> anyhow::Result<Asked> {
+    let mut request = [0; 16];
+    from.read_exact(&mut request)
+        .context("the other server is gone")?;
+    let mut words = In(&request);
+    let kind = words.word()?;
+    let run = Run {
+        first: words.word()?,
+        count: words.word()?,
+        step: words.word()?.cast_signed(),
+    };
+    let new = match kind {
+        GIVE => false,
+        GIVE_NEW => true,
+        HAVE | HAVE_TOO => {
+            let piece = receive_pages(from, run.count as usize)?;
+            let both = kind == HAVE_TOO;
+            return Ok(Asked::Have { piece, both });
+        }
+        other => anyhow::bail!("the other server asks for something unknown ({other})"),
+    };
+    anyhow::ensure!(
+        (1..=pages::MOST).contains(&run.count),
+        "the other server asks for {} pages at once",
+        run.count
+    );
+    Ok(Asked::Give { run, new })
+}
+
+/// Says that it is done.
+pub fn done(mut to: &TcpStream) -> io::Result<()> {
+    to.write_all(&[1])
 }
 
 /// The connections between the two servers.
@@ -138,9 +282,9 @@ pub struct Link {
 /// How long the other server may say nothing, asked, before it is taken for gone: the machine has ended then.
 const SILENCE: u32 = 10;
 
-fn ready(stream: TcpStream) -> io::Result<TcpStream> {
+fn ready(stream: TcpStream, patience: Duration) -> io::Result<TcpStream> {
     stream.set_nodelay(true)?;
-    stream.set_read_timeout(Some(PATIENCE))?;
+    stream.set_read_timeout(Some(patience))?;
     // A server that is switched off closes nothing: it is asked every two seconds whether it is still there.
     for (level, name, value) in [
         (libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1),
@@ -166,17 +310,17 @@ fn ready(stream: TcpStream) -> io::Result<TcpStream> {
     Ok(stream)
 }
 
-fn connect(at: SocketAddr, key: Key) -> anyhow::Result<TcpStream> {
+fn connect(at: SocketAddr, key: Key, patience: Duration) -> anyhow::Result<TcpStream> {
     let began = Instant::now();
     loop {
-        match TcpStream::connect_timeout(&at, Duration::from_secs(5)) {
+        match TcpStream::connect_timeout(&at, patience.min(Duration::from_secs(5))) {
             Ok(stream) => {
-                let stream = ready(stream)?;
+                let stream = ready(stream, patience)?;
                 key.asks(&stream)
                     .with_context(|| format!("cannot borrow memory at {at}"))?;
                 return Ok(stream);
             }
-            Err(error) if began.elapsed() < PATIENCE => {
+            Err(error) if patience == PATIENCE && began.elapsed() < patience => {
                 tracing::debug!(%at, %error, "the lending server does not answer yet");
                 std::thread::sleep(Duration::from_millis(200));
             }
@@ -193,8 +337,7 @@ pub fn accept(listener: &TcpListener, key: Key) -> anyhow::Result<TcpStream> {
     loop {
         let (stream, from) = listener.accept()?;
         let proven = || -> anyhow::Result<TcpStream> {
-            let stream = ready(stream)?;
-            stream.set_read_timeout(Some(PROVES))?;
+            let stream = ready(stream, PROVES)?;
             key.lends(&stream)?;
             stream.set_read_timeout(Some(PATIENCE))?;
             Ok(stream)
@@ -210,7 +353,13 @@ pub fn accept(listener: &TcpListener, key: Key) -> anyhow::Result<TcpStream> {
 
 impl Link {
     /// Asks the server at `at` to lend what `hello` says: the connections, once it agreed, and what it answered.
-    pub fn ask(at: SocketAddr, key: Key, hello: &Out) -> anyhow::Result<(Self, Vec<u8>)> {
+    pub fn ask(
+        at: SocketAddr,
+        key: Key,
+        hello: &Out,
+        patience: Duration,
+    ) -> anyhow::Result<(Self, Vec<u8>)> {
+        let connect = |at, key| connect(at, key, patience);
         let cross = connect(at, key)?;
         send(&cross, hello, &[])?;
         let mut answer = Vec::new();
@@ -230,7 +379,6 @@ impl Link {
             touch: Mutex::new(connect(at, key)?),
             call: Mutex::new(connect(at, key)?),
         };
-        link.settle()?;
         Ok((link, rest))
     }
 
@@ -247,7 +395,6 @@ impl Link {
             touch: Mutex::new(touch),
             call: Mutex::new(call),
         };
-        link.settle()?;
         Ok(link)
     }
 
@@ -262,7 +409,7 @@ impl Link {
     }
 
     /// From now on each connection waits as long as the machine lives.
-    fn settle(&self) -> io::Result<()> {
+    pub fn settle(&self) -> io::Result<()> {
         for stream in self.all() {
             stream?.set_read_timeout(None)?;
         }
@@ -324,6 +471,7 @@ pub fn ahead(mut with: &TcpStream, asks: bool) -> anyhow::Result<(f64, f64)> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::pages::PAGE;
     use super::*;
 
     fn said() -> Out {
@@ -375,19 +523,90 @@ mod tests {
         let at = listener.local_addr().unwrap();
         let accepts = std::thread::spawn(move || accept(&listener, Key::of("ours")).unwrap());
         drop(TcpStream::connect(at).unwrap());
-        let refused = connect(at, Key::of("theirs")).unwrap_err();
+        let refused = connect(at, Key::of("theirs"), PATIENCE).unwrap_err();
         assert!(format!("{refused:#}").contains("does not know this cluster's key"));
-        let ours = connect(at, Key::of("ours")).unwrap();
+        let ours = connect(at, Key::of("ours"), PATIENCE).unwrap();
         send(&ours, &said(), &[]).unwrap();
         let accepted = accepts.join().unwrap();
         assert_eq!(receive(&accepted, &mut Vec::new()).unwrap(), said().0);
     }
 
-    #[test]
-    fn two_servers_agree_how_far_their_clocks_are_apart() {
+    fn cable() -> (TcpStream, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let one = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let other = listener.accept().unwrap().0;
+        (one, listener.accept().unwrap().0)
+    }
+
+    #[test]
+    fn pages_come_before_the_processors_and_are_what_they_were() {
+        let (one, other) = cable();
+        let lies: Vec<Vec<u8>> = (1..4).map(|byte| vec![byte; PAGE * 2]).collect();
+        let pages = [4, 5, 9, 10, 700, 701];
+        let hears = std::thread::spawn(move || {
+            let mut into = Vec::new();
+            let Came::Own(piece) = comes(&other, &mut into).unwrap() else {
+                panic!("no pages");
+            };
+            assert_eq!(piece.pages, pages);
+            for (at, page) in piece.contents.as_chunks::<PAGE>().0.iter().enumerate() {
+                assert!(page.iter().all(|byte| *byte == at as u8 / 2 + 1));
+            }
+            let Came::Processors(message) = comes(&other, &mut into).unwrap() else {
+                panic!("no processors");
+            };
+            assert_eq!(message, said().0);
+            let too_many = (PAGES | u64::from(u32::MAX)).to_le_bytes();
+            (&other).write_all(&too_many).unwrap();
+        });
+        let slices: Vec<_> = lies.iter().map(|lie| IoSlice::new(lie)).collect();
+        send_pages(&one, &pages, &slices).unwrap();
+        send(&one, &said(), &[]).unwrap();
+        hears.join().unwrap();
+        assert!(comes(&one, &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn what_is_asked_of_the_memory_is_heard_as_it_was_asked() {
+        let (one, other) = cable();
+        let run = Run {
+            first: 70,
+            count: 2,
+            step: -3,
+        };
+        let hears = std::thread::spawn(move || {
+            match asked(&other).unwrap() {
+                Asked::Give { run: heard, new } => assert_eq!((heard, new), (run, true)),
+                other => panic!("{other:?}"),
+            }
+            (&other).write_all(&[7; 2 * PAGE]).unwrap();
+            for sent in [false, true] {
+                let Asked::Have { piece, both } = asked(&other).unwrap() else {
+                    panic!("something else");
+                };
+                assert_eq!((&piece.pages[..], piece.contents[5]), (&[3][..], 9));
+                assert_eq!(both, sent);
+                done(&other).unwrap();
+            }
+            assert!(asked(&other).is_err());
+        });
+        let mut into = vec![0; 2 * PAGE];
+        ask_for(&one, run, true, &mut into).unwrap();
+        assert!(into.iter().all(|byte| *byte == 7));
+        let mut piece = Piece {
+            pages: vec![3],
+            contents: Contents::new(1),
+        };
+        piece.contents.fill(9);
+        give_away(&one, &piece, false).unwrap();
+        give_away(&one, &piece, true).unwrap();
+        let count = pages::MOST + 1;
+        let _ = ask_for(&one, Run { count, ..run }, false, &mut []);
+        hears.join().unwrap();
+    }
+
+    #[test]
+    fn two_servers_agree_how_far_their_clocks_are_apart() {
+        let (one, other) = cable();
         let answers = std::thread::spawn(move || ahead(&other, false).unwrap());
         let (mine, sure) = ahead(&one, true).unwrap();
         let (theirs, _) = answers.join().unwrap();

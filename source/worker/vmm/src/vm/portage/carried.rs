@@ -178,15 +178,16 @@ pub fn msrs(kvm: &Kvm, vcpu: &VcpuFd, candidates: Option<&[u32]>) -> anyhow::Res
     Ok(kept)
 }
 
+/// How fast the machine's processors count.
+pub fn hertz(vcpu: &VcpuFd) -> anyhow::Result<f64> {
+    let khz = vcpu.get_tsc_khz();
+    let khz = khz.context("this host's processors do not say how fast they count")?;
+    Ok(f64::from(khz) * 1e3)
+}
+
 impl Carrier {
-    pub fn new(msrs: Vec<u32>, vcpu: &VcpuFd) -> anyhow::Result<Self> {
-        let khz = vcpu
-            .get_tsc_khz()
-            .context("this host's processors do not say how fast they count")?;
-        Ok(Self {
-            msrs,
-            hertz: f64::from(khz) * 1e3,
-        })
+    pub fn of(msrs: Vec<u32>, hertz: f64) -> Self {
+        Self { msrs, hertz }
     }
 
     /// Adds to `into` the machine's time and its interrupt controllers, as its processors stand still; answers its time.

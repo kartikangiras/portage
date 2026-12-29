@@ -1,11 +1,12 @@
 //! Starts one machine through a vmm's orders, prints its console, and stops once it says it is done: for trying a
-//! machine by hand, on one server or on two.
+//! machine by hand, on one server or on several.
 //!
 //!   portage-try ORDERS KERNEL DISK TAP ADDRESS CPUS MEMORY-MIB PATIENCE-SECONDS [WORDS OF THE KERNEL'S COMMAND LINE]
 //!
-//! DISK is a file, or `storage:VOLUME` for a volume that the vmm's storage server serves. `VIRTAX_PORTAGE` names the server
-//! that lends and what each of the two gives, in MiB, such as `10.0.0.2:7700,1400,1400`; `WIDE_TRY_ASSETS` a directory
-//! to show to the machine.
+//! DISK is a file, or `storage:VOLUME` for a volume that the vmm's storage server serves. `VIRTAX_PORTAGE` says how much of
+//! the machine this server has at most, in MiB, and each server that lends with how much it does, such as
+//! `1400 10.0.0.2:7700,1400 10.0.0.3:7700,700`; `VIRTAX_PORTAGE_KEEP` a directory on this server's disk for what the others
+//! have, so that they can be lost; `VIRTAX_PORTAGE_ASSETS` a directory to show to the machine.
 
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -18,22 +19,33 @@ use virtax_machine::proto as machine;
 use virtax_vmm::proof::Key;
 use virtax_vmm::vmm_client::VmmClient;
 use virtax_vmm::{
-    Assets, File, Fittings, KernelBoot, PauseRequest, ResumeRequest, StartRequest, StopRequest,
-    TakeRequest, Tap, Wide, fittings,
+    Assets, File, Fittings, KernelBoot, Lends, PauseRequest, ResumeRequest, StartRequest,
+    StopRequest, TakeRequest, Tap, Wide, fittings,
 };
 
 const DONE: &str = "portage-try: done";
 
-/// The server that lends, as `VIRTAX_PORTAGE` names it: its address, and what each gives, in MiB.
-fn lender(said: &str) -> anyhow::Result<Wide> {
-    let words: Vec<&str> = said.split(',').collect();
-    let [at, home, away] = words[..] else {
-        anyhow::bail!("VIRTAX_PORTAGE is ADDRESS:PORT,HOME-MIB,AWAY-MIB, not {said:?}");
+/// The servers that lend, as `VIRTAX_PORTAGE` names them.
+fn lenders(said: &str) -> anyhow::Result<Wide> {
+    let mib = |said: &str| Some(said.parse::<u64>().ok()? << 20);
+    let read = || {
+        let mut words = said.split_whitespace();
+        let home = mib(words.next()?)?;
+        let lends = words.map(|word| {
+            let (at, memory) = word.split_once(',')?;
+            Some(Lends {
+                at: at.to_owned(),
+                memory: mib(memory)?,
+            })
+        });
+        Some((home, lends.collect::<Option<Vec<_>>>()?))
     };
+    let (home, lends) = read()
+        .with_context(|| format!("VIRTAX_PORTAGE is MIB ADDRESS:PORT,MIB .., not {said:?}"))?;
     Ok(Wide {
-        at: at.to_owned(),
-        home: Some(home.parse::<u64>()? << 20),
-        away: away.parse::<u64>()? << 20,
+        lends,
+        home: Some(home),
+        keep: std::env::var("VIRTAX_PORTAGE_KEEP").unwrap_or_default(),
         key: Key::told()?.bytes().to_vec(),
     })
 }
@@ -84,7 +96,7 @@ async fn main() -> anyhow::Result<()> {
     let (cpus, memory) = (cpus.parse::<u32>()?, memory.parse::<u64>()? << 20);
     let volume = disk.strip_prefix("storage:");
     let wide = std::env::var("VIRTAX_PORTAGE").ok();
-    let wide = wide.map(|said| lender(&said)).transpose()?;
+    let wide = wide.map(|said| lenders(&said)).transpose()?;
     let nets = [("eth0", tap, address)]
         .into_iter()
         .filter(|(_, tap, _)| *tap != "-");
@@ -133,7 +145,7 @@ async fn main() -> anyhow::Result<()> {
                     file: disk.clone(),
                 }],
             },
-            assets: std::env::var("WIDE_TRY_ASSETS")
+            assets: std::env::var("VIRTAX_PORTAGE_ASSETS")
                 .ok()
                 .map(|from| Assets { from: vec![from] }),
             wide,
@@ -175,10 +187,10 @@ async fn main() -> anyhow::Result<()> {
         }
         false
     };
-    // WIDE_TRY_PAUSE: after so many seconds the machine is paused for three, and goes on.
+    // VIRTAX_PORTAGE_PAUSE: after so many seconds the machine is paused for three, and goes on.
     let pausing = {
         let mut vmm = vmm.clone();
-        let after = std::env::var("WIDE_TRY_PAUSE")
+        let after = std::env::var("VIRTAX_PORTAGE_PAUSE")
             .ok()
             .and_then(|after| after.parse().ok());
         async move {

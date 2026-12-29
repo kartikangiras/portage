@@ -13,7 +13,7 @@ index 1a0717046..9d4b0a502 100644
          .compile_fds(files)?;
      Ok(())
 diff --git a/worker/vmm/proto/virtax/vmm/vmm.proto b/worker/vmm/proto/virtax/vmm/vmm.proto
-index 4d44ea3c2..126536b8d 100644
+index 4d44ea3c2..bdfac0159 100644
 --- a/worker/vmm/proto/virtax/vmm/vmm.proto
 +++ b/worker/vmm/proto/virtax/vmm/vmm.proto
 @@ -79,6 +79,9 @@ message Busy {
@@ -26,24 +26,32 @@ index 4d44ea3c2..126536b8d 100644
  }
  
  // What a vmm builds a machine as; a saved state only fits a machine built
-@@ -177,6 +180,22 @@ message Fittings {
+@@ -177,6 +180,30 @@ message Fittings {
    // arm64: the machine's interrupt controller; unset is gic-v3, as every
    // arm64 machine had before. A vmm refuses one its host's KVM does not give.
    virtax.vmm.saved.InterruptController interrupt_controller = 9;
-+  // x86-64: the other server the machine lives on too: the one that lends at
-+  // this address and port, and how many bytes of the machine's memory each of
-+  // the two holds at most. Unset, all of the machine is here. A machine on two
++  // x86-64: the other servers the machine lives on too: those that lend, each
++  // at an address and port, and how many bytes of the machine's memory each of
++  // them holds at most. Unset, all of the machine is here. A machine on several
 +  // servers has plain memory, and `memory` is not used.
 +  optional Wide wide = 10;
 +}
 +
-+message Wide {
++message Lends {
 +  string at = 1;
++  uint64 memory = 2;
++}
++
++message Wide {
++  repeated Lends lends = 1;
 +  // Unset, this server holds as much as it has left, and the machine lives on
-+  // both only when it is larger than that.
++  // the others too only when it is larger than that.
 +  optional uint64 home = 2;
-+  uint64 away = 3;
-+  // What the vmms of both servers prove to each other that they know, 32
++  // A directory on a disk of this server's, with room for what the others
++  // lend: what they hold of the machine is there once more, and it goes on
++  // when one of them is lost. Empty, it ends then.
++  string keep = 3;
++  // What the vmms of the servers prove to each other that they know, 32
 +  // bytes; empty in a cluster without a node key.
 +  bytes key = 4;
  }
@@ -97,7 +105,7 @@ index 59e6f17fb..be04a2b0b 100644
      fn write_at(&self, bytes: &[u8], at: u64) -> io::Result<()> {
          let at = usize::try_from(at).map_err(io::Error::other)?;
 diff --git a/worker/vmm/src/fitting.rs b/worker/vmm/src/fitting.rs
-index a7e2a60d4..764ff12e0 100644
+index a7e2a60d4..58952d89e 100644
 --- a/worker/vmm/src/fitting.rs
 +++ b/worker/vmm/src/fitting.rs
 @@ -5,6 +5,7 @@ use virtax_host_module::MemoryName;
@@ -108,38 +116,46 @@ index a7e2a60d4..764ff12e0 100644
  use crate::proto;
  
  #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-@@ -84,6 +85,30 @@ pub struct Fittings {
+@@ -84,6 +85,38 @@ pub struct Fittings {
      pub assets: Option<Assets>,
      /// arm64: the machine's interrupt controller, gic-v3 unless said.
      pub interrupt_controller: InterruptController,
-+    /// x86-64: the server the machine lives on too, if it lives on two.
++    /// x86-64: the servers the machine lives on too, if it lives on several.
 +    pub wide: Option<Wide>,
 +}
 +
-+/// The server that lends to a machine which lives on two, and what of the machine's memory each holds at most, in bytes.
-+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++/// The servers that lend to a machine which lives on several, and what of its memory this one holds at most, in bytes.
++#[derive(Debug, Clone, PartialEq, Eq)]
 +pub struct Wide {
-+    pub at: std::net::SocketAddr,
-+    /// What the two servers prove to each other that they know.
++    pub lends: Vec<Lends>,
++    /// What the servers prove to each other that they know.
 +    pub key: Key,
 +    /// None: as much as this server has left, and all of a machine that is no larger.
 +    pub home: Option<u64>,
-+    pub away: u64,
++    /// The directory of the disk that has what the others hold, for when one of them is lost; None: the machine ends then.
++    pub keep: Option<PathBuf>,
++}
++
++/// A server that lends: where, and how many bytes at most.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct Lends {
++    pub at: std::net::SocketAddr,
++    pub memory: u64,
 +}
 +
 +/// Does not show the key.
 +impl std::fmt::Debug for proto::Wide {
 +    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 +        f.debug_struct("Wide")
-+            .field("at", &self.at)
++            .field("lends", &self.lends)
 +            .field("home", &self.home)
-+            .field("away", &self.away)
++            .field("keep", &self.keep)
 +            .finish_non_exhaustive()
 +    }
  }
  
  pub use crate::proto::saved::InterruptController;
-@@ -115,6 +140,10 @@ pub enum Unreadable {
+@@ -115,6 +148,10 @@ pub enum Unreadable {
      Seen(#[from] crate::assets::seen::NotAName),
      #[error("a net carries packets of 68 to 65535 bytes, not {0}")]
      Largest(u32),
@@ -150,20 +166,26 @@ index a7e2a60d4..764ff12e0 100644
  }
  
  impl TryFrom<proto::Fittings> for Fittings {
-@@ -176,6 +205,19 @@ impl TryFrom<proto::Fittings> for Fittings {
+@@ -176,6 +213,25 @@ impl TryFrom<proto::Fittings> for Fittings {
                  })
                  .transpose()?,
              interrupt_controller,
 +            wide: fittings
 +                .wide
 +                .map(|wide| {
-+                    let at = wide.at.parse().map_err(|_| Unreadable::Lender(wide.at))?;
 +                    let key = Key::read(&wide.key).ok_or(Unreadable::LenderKey(wide.key.len()))?;
++                    let lends = wide.lends.into_iter().map(|lends| {
++                        let at = lends.at.parse();
++                        Ok(Lends {
++                            at: at.map_err(|_| Unreadable::Lender(lends.at))?,
++                            memory: lends.memory,
++                        })
++                    });
 +                    Ok::<_, Unreadable>(Wide {
-+                        at,
++                        lends: lends.collect::<Result<_, Unreadable>>()?,
 +                        key,
 +                        home: wide.home,
-+                        away: wide.away,
++                        keep: (!wide.keep.is_empty()).then(|| PathBuf::from(wide.keep)),
 +                    })
 +                })
 +                .transpose()?,
@@ -295,6 +317,35 @@ index 8465e71f2..8a7a38fce 100644
      let mut bytes = [0; N];
      let mut filled = 0;
      while filled < N {
+diff --git a/worker/vmm/src/vm/memory.rs b/worker/vmm/src/vm/memory.rs
+index 71420ecfd..472b09825 100644
+--- a/worker/vmm/src/vm/memory.rs
++++ b/worker/vmm/src/vm/memory.rs
+@@ -3,7 +3,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
+ use std::sync::Arc;
+ 
+ use anyhow::Context;
+-use kvm_bindings::kvm_userspace_memory_region;
++use kvm_bindings::{KVM_MEM_LOG_DIRTY_PAGES, kvm_userspace_memory_region};
+ use kvm_ioctls::VmFd;
+ use vhost::VhostUserMemoryRegionInfo;
+ use virtax_host_module::{Memory, MemoryName};
+@@ -188,11 +188,13 @@ pub fn make(backing: &Backing, size: u64, more: u64) -> anyhow::Result<Made> {
+     })
+ }
+ 
+-pub fn register(vm: &VmFd, memory: &GuestMemoryMmap) -> anyhow::Result<()> {
++/// Gives the machine its memory; `logs` when KVM is to note which of its pages the machine writes into.
++pub fn register(vm: &VmFd, memory: &GuestMemoryMmap, logs: bool) -> anyhow::Result<()> {
++    let flags = if logs { KVM_MEM_LOG_DIRTY_PAGES } else { 0 };
+     for (slot, region) in memory.iter().enumerate() {
+         let entry = kvm_userspace_memory_region {
+             slot: u32::try_from(slot)?,
+-            flags: 0,
++            flags,
+             guest_phys_addr: region.start_addr().0,
+             memory_size: region.len(),
+             userspace_addr: region.as_ptr().addr() as u64,
 diff --git a/worker/vmm/src/vm/mend_tests.rs b/worker/vmm/src/vm/mend_tests.rs
 index 7892271e4..d310ef5eb 100644
 --- a/worker/vmm/src/vm/mend_tests.rs
@@ -309,7 +360,7 @@ index 7892271e4..d310ef5eb 100644
      let starting_hung = Arc::new(AtomicBool::new(false));
      let (hung, kept, undone) = (
 diff --git a/worker/vmm/src/vm/mod.rs b/worker/vmm/src/vm/mod.rs
-index 7d38cbee2..2b711fbbc 100644
+index 7d38cbee2..4e13ea867 100644
 --- a/worker/vmm/src/vm/mod.rs
 +++ b/worker/vmm/src/vm/mod.rs
 @@ -5,6 +5,8 @@ pub mod hotplug;
@@ -380,26 +431,32 @@ index 7d38cbee2..2b711fbbc 100644
          } = memory::make(backing, size, room.memory)?;
          room.memory = growth.as_ref().map_or(0, |growth| growth.size);
 +        #[cfg(target_arch = "x86_64")]
-+        let mut laid = match fittings.wide {
++        let mut laid = match fittings.wide.clone() {
 +            Some(asked) => {
 +                anyhow::ensure!(
 +                    matches!(backing, Backing::Plain) && room.memory == 0,
-+                    "a machine on two servers has plain memory, and none to grow into yet"
++                    "a machine on several servers has plain memory, and none to grow into yet"
 +                );
 +                portage::carried::stay_when_idle(&vm)?;
-+                Some(portage::lay(&guest, asked)?)
++                Some(portage::lay(&guest, size, asked)?)
 +            }
 +            None => None,
 +        };
 +        #[cfg(not(target_arch = "x86_64"))]
 +        anyhow::ensure!(
 +            fittings.wide.is_none(),
-+            "a machine lives on two servers on x86-64 only"
++            "a machine lives on several servers on x86-64 only"
 +        );
          arch::fits(
              arch::address_bits(&kvm),
              size,
-@@ -933,6 +976,10 @@ impl Built {
+@@ -928,11 +971,15 @@ impl Built {
+         // The slots are given before the interrupt controller: a slot given
+         // just after it waits two or three ticks for a grace period its
+         // creation leaves under way.
+-        memory::register(&vm, &guest)?;
++        memory::register(&vm, &guest, false)?;
+         let mut readonly = Vec::new();
          let assets = match assets {
              Some(mapping) => {
                  let at = arch::assets(size, room);

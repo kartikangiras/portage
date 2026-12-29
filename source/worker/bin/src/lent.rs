@@ -1,6 +1,6 @@
-//! Memory that one worker lends to another's machines: a machine that does not
-//! fit into what its own worker has left lives on both then, its processors on
-//! one of the two at a time (`virtax_vmm::vm::portage`).
+//! Memory that workers lend to another's machines: a machine that does not fit
+//! into what its own worker has left lives on them too then, its processors on
+//! one of them all at a time (`virtax_vmm::vm::portage`).
 
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
@@ -46,7 +46,32 @@ impl std::str::FromStr for Lent {
     }
 }
 
-/// What the vmms of both workers prove to each other that they know, made of
+/// What other workers lend to this one, where its disk has what they hold of
+/// its machines, and what their vmms prove to each other that they know.
+#[derive(Debug, Clone)]
+pub struct Borrowed {
+    pub lent: Vec<Lent>,
+    pub keep: PathBuf,
+    pub key: Key,
+}
+
+impl Borrowed {
+    /// The same as a machine's vmm is told of it.
+    pub fn to_a_machine(&self) -> virtax_vmm::Wide {
+        let lends = self.lent.iter().map(|lent| virtax_vmm::Lends {
+            at: lent.at.to_string(),
+            memory: lent.memory,
+        });
+        virtax_vmm::Wide {
+            lends: lends.collect(),
+            home: None,
+            keep: self.keep.display().to_string(),
+            key: self.key.bytes().to_vec(),
+        }
+    }
+}
+
+/// What the vmms of all workers prove to each other that they know, made of
 /// the cluster's node key, which no vmm is told.
 pub fn key(node: Option<&NodeKey>) -> Key {
     node.map_or_else(Key::default, |node| Key::of(node.expose()))
@@ -62,27 +87,26 @@ struct Shared {
 /// Set once, as the worker starts.
 static SHARED: OnceLock<Shared> = OnceLock::new();
 
-/// The machines of this worker that live on the other one too.
+/// The machines of this worker that live on others too.
 static ON_TWO: Mutex<BTreeSet<MachineId>> = Mutex::new(BTreeSet::new());
 
 /// The process that lends, 0 while none does.
 static LENDER: AtomicI32 = AtomicI32::new(0);
 
 /// Takes what the worker was told that it lends and borrows.
-pub fn told(lend: Option<Lent>, borrow: Option<Lent>) -> anyhow::Result<()> {
+pub fn told(lend: Option<Lent>, borrow: &[Lent]) -> anyhow::Result<()> {
     anyhow::ensure!(
-        cfg!(target_arch = "x86_64") || (lend.is_none() && borrow.is_none()),
+        cfg!(target_arch = "x86_64") || (lend.is_none() && borrow.is_empty()),
         "only x86-64 workers lend memory to each other or borrow it"
     );
-    let bytes = |lent: Option<Lent>| lent.map_or(0, |lent| lent.memory);
     let _ = SHARED.set(Shared {
-        lent: bytes(lend),
-        borrowed: bytes(borrow),
+        lent: lend.map_or(0, |lent| lent.memory),
+        borrowed: borrow.iter().map(|lent| lent.memory).sum(),
     });
     Ok(())
 }
 
-/// Notes whether machine `id` lives on two servers, as its vmm says.
+/// Notes whether machine `id` lives on several servers, as its vmm says.
 pub fn note(id: &MachineId, on_two: bool) {
     let mut noted = ON_TWO.lock().unwrap_or_else(PoisonError::into_inner);
     match on_two {
@@ -95,7 +119,7 @@ fn shared() -> Shared {
     SHARED.get().copied().unwrap_or_default()
 }
 
-/// Whether a machine of this worker lives on the other one too.
+/// Whether a machine of this worker lives on others too.
 fn spread() -> bool {
     let noted = ON_TWO.lock().unwrap_or_else(PoisonError::into_inner);
     !noted.is_empty()
@@ -119,7 +143,7 @@ pub fn left(available: u64) -> u64 {
 }
 
 /// What the host must have left for a machine of `memory` bytes that starts
-/// here anew: all of that, or no more than the other worker does not hold.
+/// here anew: all of that, or no more than the others do not hold.
 pub fn needs(memory: u64) -> u64 {
     let shared = shared();
     match crate::measure::memory_available() {
@@ -132,7 +156,7 @@ pub fn needs(memory: u64) -> u64 {
 
 impl Shared {
     /// What is lent is not this worker's machines', and what is borrowed is:
-    /// but for what the two vmms of a machine on both need beside its memory.
+    /// but for what the vmms of a machine on several need beside its memory.
     fn of_machines(
         self,
         total: u64,
@@ -146,8 +170,8 @@ impl Shared {
         };
         let own = total.saturating_sub(self.lent + kept);
         let theirs = own + self.borrowed;
-        // A machine on two servers was given all that was left here and all
-        // that is borrowed, whether it has touched it yet or not.
+        // A machine on several servers was given all that was left here and
+        // all that is borrowed, whether it has touched it yet or not.
         if spread {
             return (theirs, Some(theirs));
         }
@@ -155,7 +179,7 @@ impl Shared {
     }
 
     /// What is lent and not asked for yet is not this worker's machines', and
-    /// a machine on two servers was given all that is left.
+    /// a machine on several servers was given all that is left.
     fn left(self, available: u64, spread: bool, lending: u64) -> u64 {
         match spread {
             true => 0,
@@ -309,6 +333,21 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_s_vmm_is_told_of_all_that_lend_and_where_to_keep_it() {
+        let lent = ["10.0.0.3:7404,16384", "10.0.0.4:7404,8192"];
+        let borrowed = Borrowed {
+            lent: lent.map(|lent| lent.parse().unwrap()).to_vec(),
+            keep: PathBuf::from("/var/lib/virtax/worker/lent"),
+            key: Key::default(),
+        };
+        let told = borrowed.to_a_machine();
+        let memory: Vec<_> = told.lends.iter().map(|lends| lends.memory / GIB).collect();
+        assert_eq!((memory, told.home), (vec![16, 8], None));
+        assert_eq!(told.lends[1].at, "10.0.0.4:7404");
+        assert_eq!(told.keep, "/var/lib/virtax/worker/lent");
+    }
+
+    #[test]
     fn a_worker_that_shares_nothing_has_all_of_its_host() {
         let none = Shared::default();
         assert_eq!(
@@ -343,7 +382,7 @@ mod tests {
         assert_eq!(
             borrows.of_machines(16 * GIB, Some(GIB), true, 0),
             (theirs, Some(theirs)),
-            "nothing is left beside a machine on two servers"
+            "nothing is left beside a machine on several servers"
         );
     }
 

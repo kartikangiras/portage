@@ -1,0 +1,1141 @@
+//! One server's part of a machine that lives on several: its processors, which are here or away, and the pages they need.
+//!
+//! The machine's home has a line to each server that lends, and each of those has one to the home. What goes wrong on a line
+//! is no worse than the server at its other end being gone. For one that lends that is the end of the machine there. The home
+//! goes on without it, if it keeps what the others have ([`super::keeper`]): when the processors were there, they go on from
+//! where they left the home, as if they had never been away. Nobody else saw them there, for the machine's devices stood
+//! still until they came back.
+
+use std::collections::VecDeque;
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use anyhow::Context;
+use kvm_ioctls::VmFd;
+use tokio::sync::mpsc::UnboundedSender;
+
+use super::carried::{Carrier, Time};
+use super::hunger::{Hunger, Verdict};
+use super::keeper::{Keeper, PIECE, Piece};
+use super::link::{self, Asked, Came, In, Link, Out, now};
+use super::lock;
+use super::pages::{Changes, Choice, DISK, Fault, HOME, Heard, PAGE, Pages, Place, Run};
+use crate::vm::Ending;
+use crate::vm::vcpu::{Paused, Processors, Threads};
+
+/// What comes in for the machine waits until its processors have been away this many crossings.
+const CALLED_AFTER: f64 = 1.0;
+/// How long a crossing is taken to be before any was timed, in seconds.
+const FIRST_COST: f64 = 0.005;
+/// How long a processor on its way out may wait for a page before it is brought after all.
+const STUCK: f64 = 0.005;
+/// How many of the disk's pages a server that lends is given at once.
+const FILLS: usize = 128;
+
+/// What the machine asked of a device while its processors were away from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Touch {
+    pub ports: bool,
+    pub address: u64,
+    pub data: Vec<u8>,
+}
+
+/// Why the processors leave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// They need this page, and more beside it.
+    Page(u32),
+    /// The machine asked something of a device.
+    Device,
+    /// Something came in for the machine.
+    Called,
+    /// More of that place's memory is here than there is room for: it goes back as they leave.
+    Full(Place),
+    /// They were on a server that lends for long enough, or wrote enough there: what they did is not to be lost with it.
+    Due,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Where {
+    /// The processors run here, and so may what serves the machine here.
+    Here,
+    /// They are being stopped.
+    Leaving,
+    /// They are on that server: nothing here touches the machine's memory.
+    There(Place),
+    /// They are being set here, which touches the machine's memory too, and do not run yet.
+    Arriving,
+    Ended,
+}
+
+pub struct State {
+    pub place: Where,
+    pub since: f64,
+    asked: Option<Why>,
+    /// How many want the processors to stay.
+    held: u32,
+    /// How long a crossing takes, as the last ones did.
+    cost: f64,
+    /// The page the processors last left for, and the server that they last came from.
+    went_for: Option<u32>,
+    from: Option<Place>,
+    /// How often the processors came here, and the last of those stays they were called from.
+    came: u64,
+    called: u64,
+    /// Whether a device was stopped, as the processors left it, before it did all they had asked of it.
+    pub undone: bool,
+}
+
+impl State {
+    pub fn new(place: Where) -> Self {
+        Self {
+            place,
+            since: now(),
+            asked: None,
+            held: 0,
+            cost: FIRST_COST,
+            went_for: None,
+            from: None,
+            came: 0,
+            called: 0,
+            undone: false,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Counts {
+    pub left: AtomicU64,
+    pub came: AtomicU64,
+    pub brought: AtomicU64,
+    pub given: AtomicU64,
+    pub sent: AtomicU64,
+    pub called: AtomicU64,
+    pub touched: AtomicU64,
+    pub crossing_us: AtomicU64,
+    /// Bytes of the machine's memory that went with its processors or were brought to them, either way.
+    pub moved: AtomicU64,
+    /// How many servers were lost, how often the processors went back to where they had left for one of them, and how
+    /// many pages of the disk's a server has again.
+    pub lost: AtomicU64,
+    pub back: AtomicU64,
+    pub filled: AtomicU64,
+}
+
+fn count(counter: &AtomicU64, more: u64) {
+    counter.fetch_add(more, Ordering::Relaxed);
+}
+
+/// What of the machine is on one server beside its memory and its processors.
+pub trait Beside: Send + Sync {
+    /// Stops what serves the machine here, once its processors stand still; whether it left something undone that they
+    /// had asked of it.
+    fn still(&self) -> anyhow::Result<bool>;
+    /// What the machine asked here that is for its home.
+    fn touches(&self) -> Vec<Touch>;
+    /// The pages that the processors wrote into here since they came, on a server whose pages its home keeps too.
+    fn wrote(&self, pages: &Pages) -> anyhow::Result<Vec<u32>>;
+    /// Nothing is written that was not heard of, from here on.
+    fn heard(&self) -> anyhow::Result<()>;
+    /// What was done here for the processors since they left did not happen.
+    fn undo(&self) -> anyhow::Result<()>;
+    /// Lets what serves the machine here go on, its processors here but not running yet, and does what they asked of
+    /// it; `go` sets them going, at once when they asked nothing.
+    fn again(&self, touches: Vec<Touch>, go: &dyn Fn());
+}
+
+/// What this server has of another one.
+pub struct Line {
+    pub with: Place,
+    pub link: Link,
+    carrier: Carrier,
+    /// The lending server's clock less the home's, in seconds, as the bits of an f64: at home as the clocks were last
+    /// compared, and there as the processors brought it along.
+    pub ahead: AtomicU64,
+    /// How often the processors went there.
+    went: AtomicU64,
+    /// What their stay here after they last came from there says of the way here.
+    verdict: Mutex<Option<Verdict>>,
+    cut: Box<dyn Fn() + Send + Sync>,
+    gone: AtomicBool,
+}
+
+impl Line {
+    pub fn new(with: Place, link: Link, carrier: Carrier, ahead: f64) -> anyhow::Result<Arc<Self>> {
+        link.settle()?;
+        Ok(Arc::new(Self {
+            with,
+            cut: Box::new(link.cutter()?),
+            link,
+            carrier,
+            ahead: AtomicU64::new(ahead.to_bits()),
+            went: AtomicU64::new(0),
+            verdict: Mutex::default(),
+            gone: AtomicBool::new(false),
+        }))
+    }
+
+    pub fn ahead(&self) -> f64 {
+        f64::from_bits(self.ahead.load(Ordering::Relaxed))
+    }
+
+    /// Ends every wait on the other server.
+    pub fn cut(&self) {
+        (self.cut)();
+    }
+
+    /// The other server is not what it should be: `error` says how that shows.
+    pub fn lost(self: &Arc<Self>, error: impl Into<anyhow::Error>) -> Trouble {
+        Trouble::Lost(self.clone(), error.into())
+    }
+}
+
+/// What keeps this server from going on as it did.
+pub enum Trouble {
+    /// The server at the other end of a line is gone, or as good as that.
+    Lost(Arc<Line>, anyhow::Error),
+    /// The machine cannot go on here.
+    Dead(anyhow::Error),
+}
+
+impl From<anyhow::Error> for Trouble {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Dead(error)
+    }
+}
+
+impl From<std::io::Error> for Trouble {
+    fn from(error: std::io::Error) -> Self {
+        Self::Dead(error.into())
+    }
+}
+
+/// One server's part of the machine.
+pub struct Side {
+    pub me: Place,
+    pub pages: Arc<Pages>,
+    pub vm: Arc<VmFd>,
+    pub processors: Arc<Processors>,
+    pub threads: Arc<Threads>,
+    /// The servers there are now: to one that lends, the machine's home alone.
+    pub lines: Mutex<Vec<Arc<Line>>>,
+    /// What the others have, on the home's disk.
+    pub keeper: Option<Keeper>,
+    /// The machine's time as its processors last left its home.
+    pub left_at: Mutex<Option<Time>>,
+    pub beside: Box<dyn Beside>,
+    pub state: Mutex<State>,
+    pub changed: Condvar,
+    /// Held while the processors leave, until what went with them is gone from here, and while they arrive.
+    pub crossing: Mutex<()>,
+    /// Held while a page is seen to: none is taken or brought once the processors are away.
+    pub serving: Mutex<()>,
+    pub hunger: Mutex<Hunger>,
+    pub counts: Counts,
+    pub endings: UnboundedSender<Ending>,
+    /// Where each crossing is written down, when that is asked for.
+    pub trace: Option<Mutex<std::fs::File>>,
+    /// What runs for the machine here until it ends.
+    pub running: Mutex<Vec<JoinHandle<()>>>,
+}
+
+/// The file `VIRTAX_PORTAGE_TRACE` names, for what each crossing was for and what it took.
+pub fn trace() -> Option<Mutex<std::fs::File>> {
+    let path = std::env::var_os("VIRTAX_PORTAGE_TRACE")?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path);
+    file.ok().map(Mutex::new)
+}
+
+impl Side {
+    pub fn wait<'a>(&self, state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        let state = self.changed.wait(state);
+        state.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait_for<'a>(&self, state: MutexGuard<'a, State>, seconds: f64) -> MutexGuard<'a, State> {
+        let patience = Duration::from_secs_f64(seconds);
+        let state = self.changed.wait_timeout(state, patience);
+        state.unwrap_or_else(PoisonError::into_inner).0
+    }
+
+    pub fn ended(&self) -> bool {
+        lock(&self.state).place == Where::Ended
+    }
+
+    /// Waits so many seconds; whether the machine still lives then.
+    pub fn lives(&self, seconds: f64) -> bool {
+        let state = lock(&self.state);
+        let patience = Duration::from_secs_f64(seconds);
+        let lives = |state: &mut State| state.place != Where::Ended;
+        let state = self.changed.wait_timeout_while(state, patience, lives);
+        state.unwrap_or_else(PoisonError::into_inner).0.place != Where::Ended
+    }
+
+    pub fn line(&self, with: Place) -> Option<Arc<Line>> {
+        let lines = lock(&self.lines);
+        lines.iter().find(|line| line.with == with).cloned()
+    }
+
+    fn name(&self) -> &'static str {
+        if self.me == HOME { "Home" } else { "Away" }
+    }
+
+    fn note(&self, line: &std::fmt::Arguments<'_>) {
+        if let Some(trace) = &self.trace {
+            let _ = writeln!(lock(trace), "{line}");
+        }
+    }
+
+    /// The machine cannot go on: said once, unless it was ending anyway.
+    pub fn fail(&self, error: &anyhow::Error) {
+        let was = {
+            let mut state = lock(&self.state);
+            std::mem::replace(&mut state.place, Where::Ended)
+        };
+        self.changed.notify_all();
+        if was != Where::Ended {
+            tracing::error!(
+                error = format!("{error:#}"),
+                "a machine on several servers cannot go on"
+            );
+            let _ = self.endings.send(Ending::Crash(format!(
+                "the machine lives on several servers, and cannot go on: {error:#}"
+            )));
+        }
+    }
+
+    pub fn ask_to_go(&self, why: Why) {
+        let mut state = lock(&self.state);
+        if state.place == Where::Here && (state.asked.is_none() || why == Why::Device) {
+            state.asked = Some(why);
+            self.changed.notify_all();
+        }
+    }
+
+    /// Goes on in spite of `trouble`, if that can be.
+    pub fn bear(&self, trouble: Trouble) -> anyhow::Result<()> {
+        match trouble {
+            Trouble::Lost(line, error) => self.lose(&line, &error),
+            Trouble::Dead(error) => Err(error),
+        }
+    }
+
+    /// Goes on without the server of `line`: what it had is on this server's disk. Back once that is so.
+    pub fn lose(&self, line: &Arc<Line>, error: &anyhow::Error) -> anyhow::Result<()> {
+        // Whoever waits for that server waits no longer, and makes room for this.
+        line.cut();
+        let began = now();
+        let _crossing = lock(&self.crossing);
+        let serving = lock(&self.serving);
+        if line.gone.swap(true, Ordering::SeqCst) || self.ended() {
+            return Ok(());
+        }
+        match self.keeper.as_ref().map(Keeper::broken) {
+            Some(None) => {}
+            Some(Some(broken)) => anyhow::bail!(
+                "a server that lends is gone ({error:#}), and this one's disk failed before ({broken})"
+            ),
+            None => anyhow::bail!("the other server is gone: {error:#}"),
+        }
+        self.pages.lost(line.with)?;
+        lock(&self.lines).retain(|one| !Arc::ptr_eq(one, line));
+        drop(serving);
+        count(&self.counts.lost, 1);
+        let there = lock(&self.state).place == Where::There(line.with);
+        if there {
+            self.back()?;
+        }
+        tracing::warn!(
+            server = line.with,
+            error = format!("{error:#}"),
+            there,
+            took_ms = (now() - began) * 1e3,
+            "a server that lent to a machine is gone: the machine goes on without it"
+        );
+        self.note(&format_args!(
+            "{began:.4} lost {} there={there} took_ms={:.1}",
+            line.with,
+            (now() - began) * 1e3
+        ));
+        Ok(())
+    }
+
+    /// Has the processors go on here from where they left for a server that is lost. Their state is what it was then,
+    /// and so is the memory here: nothing touched either.
+    fn back(&self) -> anyhow::Result<()> {
+        self.beside.undo()?;
+        lock(&self.left_at).take();
+        let cost = {
+            let mut state = lock(&self.state);
+            if state.place == Where::Ended {
+                return Ok(());
+            }
+            state.place = Where::Here;
+            state.since = now();
+            (state.asked, state.went_for, state.from) = (None, None, None);
+            state.cost
+        };
+        lock(&self.hunger).come(now(), cost);
+        count(&self.counts.back, 1);
+        self.beside.again(Vec::new(), &|| self.processors.resume());
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    /// Something here waits for a page.
+    pub fn serve(&self, fault: Fault, stuck: &mut VecDeque<(Fault, f64)>) -> Result<(), Trouble> {
+        if fault.sealed {
+            self.pages.unseal(fault.page);
+            return Ok(());
+        }
+        let _serving = lock(&self.serving);
+        let processor = self.threads.has(fault.thread);
+        let (may_go, cost) = {
+            let state = lock(&self.state);
+            let may_go = match state.place {
+                Where::Here if processor && state.asked.is_some() => {
+                    stuck.push_back((fault, now()));
+                    return Ok(());
+                }
+                Where::Here => state.held == 0 && processor,
+                Where::Leaving if processor => {
+                    stuck.push_back((fault, now()));
+                    return Ok(());
+                }
+                Where::Leaving | Where::Arriving => false,
+                // A processor that waited was called out of its wait as it left, and asks again when it is back.
+                Where::There(_) | Where::Ended => return Ok(()),
+            };
+            (may_go, state.cost)
+        };
+        match self.pages.choose(fault.page, fault.thread, processor) {
+            Choice::Mine => self.pages.make(fault.page)?,
+            Choice::Wake => self.pages.wake(fault.page, 1),
+            Choice::Take => self.pages.take(fault.page, self.me)?,
+            Choice::Bring {
+                from,
+                run,
+                new,
+                much,
+            } => {
+                let began = now();
+                let goes = may_go && !new && from != DISK && {
+                    let processors = self.processors.vcpus().len();
+                    let mut hunger = lock(&self.hunger);
+                    hunger.asks(fault.thread, from, much);
+                    hunger.go(began, from, processors, cost) || self.pages.full() == Some(from)
+                };
+                if goes {
+                    stuck.push_back((fault, began));
+                    self.ask_to_go(Why::Page(fault.page));
+                    return Ok(());
+                }
+                self.bring(from, run, new, processor)?;
+                if processor && from != DISK {
+                    lock(&self.hunger).waited(began, now());
+                }
+                // Devices bring what they write into without a processor that waits for it, and so does memory that
+                // was nobody's yet.
+                if let Some(place) = self.pages.full() {
+                    self.ask_to_go(Why::Full(place));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Brings what a processor on its way out still waits for: it waits in a way that no signal ends.
+    pub fn unstick(&self, stuck: &mut VecDeque<(Fault, f64)>) -> Result<(), Trouble> {
+        while let Some((fault, since)) = stuck.front().copied() {
+            let _serving = lock(&self.serving);
+            let (place, cost) = {
+                let state = lock(&self.state);
+                (state.place, state.cost)
+            };
+            if matches!(place, Where::There(_) | Where::Ended) {
+                stuck.clear();
+                return Ok(());
+            }
+            if now() - since < STUCK.max(cost / 2.0) {
+                return Ok(());
+            }
+            match self.pages.choose(fault.page, fault.thread, false) {
+                Choice::Mine => self.pages.make(fault.page)?,
+                Choice::Wake => self.pages.wake(fault.page, 1),
+                Choice::Take => self.pages.take(fault.page, self.me)?,
+                Choice::Bring { from, run, new, .. } => self.bring(from, run, new, true)?,
+            }
+            // Asked for again if the server that has it was lost just now.
+            stuck.pop_front();
+        }
+        Ok(())
+    }
+
+    /// Has the pages of `run`, which are `from`'s, here too, for a processor or a device that waits for the first, or for
+    /// another server; `new` when their chunk belonged to nobody.
+    fn bring(&self, from: Place, run: Run, new: bool, processor: bool) -> Result<(), Trouble> {
+        let began = now();
+        if from == DISK {
+            let keeper = self.keeper.as_ref().context("nothing is kept here")?;
+            let contents = keeper.read(run)?;
+            if new {
+                self.pages.leave_to(run.first, DISK, self.me);
+            }
+            self.pages.put(from, run, &contents, processor)?;
+        } else {
+            let line = self
+                .line(from)
+                .context("the server of a page is not there")?;
+            let mut contents = vec![0; run.count as usize * PAGE];
+            link::ask_for(&lock(&line.link.ask), run, new, &mut contents)
+                .context("the other server gives no pages")
+                .map_err(|error| line.lost(error))?;
+            if new {
+                self.pages.leave_to(run.first, from, from);
+            }
+            self.pages
+                .put(from, run, &contents, processor)
+                .with_context(|| format!("cannot put the pages {run:?} here"))?;
+            count(&self.counts.moved, contents.len() as u64);
+        }
+        self.note(&format_args!(
+            "{began:.4} bring {} from={from} page={:x} count={} step={} new={new} processor={processor} ms={:.2}",
+            self.name(),
+            run.first,
+            run.count,
+            run.step,
+            (now() - began) * 1e3
+        ));
+        count(&self.counts.brought, u64::from(run.count));
+        Ok(())
+    }
+
+    /// Gives the other server of `line` the pages it asks for, until it asks no more.
+    pub fn gives(&self, line: &Arc<Line>) -> Result<(), Trouble> {
+        let mut contents = Vec::new();
+        loop {
+            let asked = link::asked(&line.link.give).map_err(|error| line.lost(error))?;
+            match asked {
+                Asked::Give { run, new } => {
+                    if new {
+                        self.found(line, run)?;
+                    }
+                    self.fetch(run)?;
+                    self.pages
+                        .give(line.with, run, &mut contents)
+                        .map_err(|error| line.lost(error))?;
+                    (&line.link.give)
+                        .write_all(&contents)
+                        .map_err(|error| line.lost(error))?;
+                    count(&self.counts.given, u64::from(run.count));
+                }
+                Asked::Have { piece, both } => {
+                    self.pages
+                        .filled(line.with, &piece.pages, &piece.contents, both)
+                        .map_err(|error| line.lost(error))?;
+                    link::done(&line.link.give).map_err(|error| line.lost(error))?;
+                }
+            }
+        }
+    }
+
+    /// Has the chunk of `run`, which the server of `line` asks for as nobody's, belong to somebody.
+    fn found(&self, line: &Arc<Line>, run: Run) -> Result<(), Trouble> {
+        // A server that lends is only asked when the home knows that it has the room.
+        if self.me != HOME {
+            return Ok(self.pages.take(run.first, HOME)?);
+        }
+        loop {
+            let serving = lock(&self.serving);
+            let brought = match self.pages.taker(run.first, line.with) {
+                None => return Ok(()),
+                Some(HOME) => return Ok(self.pages.take(run.first, line.with)?),
+                Some(place) => self.bring(place, run, true, false),
+            };
+            drop(serving);
+            self.go_on(brought)?;
+        }
+    }
+
+    /// Has what of `run` is at a third place here, for the server that asks for it.
+    fn fetch(&self, run: Run) -> Result<(), Trouble> {
+        if self.me != HOME {
+            return Ok(());
+        }
+        loop {
+            let serving = lock(&self.serving);
+            let Some((place, part)) = self.pages.missing(run) else {
+                return Ok(());
+            };
+            let brought = self.bring(place, part, false, false);
+            drop(serving);
+            self.go_on(brought)?;
+        }
+    }
+
+    /// Goes on when a third server was lost over what was `done`: it is done again then.
+    fn go_on(&self, done: Result<(), Trouble>) -> Result<(), Trouble> {
+        match done {
+            Err(Trouble::Lost(line, error)) => Ok(self.lose(&line, &error)?),
+            done => done,
+        }
+    }
+
+    /// Gives the server of `line` the next pages of the disk's from `after` on for its own; where to go on from, if there
+    /// may be more.
+    pub fn fill(&self, line: &Arc<Line>, after: u32) -> Result<Option<u32>, Trouble> {
+        let keeper = self.keeper.as_ref().context("nothing is kept here")?;
+        let (pages, on) = self.pages.on_disk(line.with, after, FILLS);
+        if pages.is_empty() {
+            return Ok(None);
+        }
+        let kept = keeper.kept();
+        let contents = keeper.read_all(&pages)?;
+        let piece = Piece { pages, contents };
+        let _serving = lock(&self.serving);
+        // Processors that are there may be asking for one of them, and what came back to the disk meanwhile is newer.
+        let there = lock(&self.state).place == Where::There(line.with);
+        if there || keeper.kept() != kept || !self.pages.still_on_disk(&piece.pages) {
+            return Ok(Some(after));
+        }
+        self.give_away(line, &piece, false)?;
+        Ok(Some(on))
+    }
+
+    /// Gives it some of those that are here, too, as they are now: they stay, and are that server's. False when there
+    /// are none, or it cannot have them now.
+    pub fn fill_here(&self, line: &Arc<Line>) -> Result<bool, Trouble> {
+        let _serving = lock(&self.serving);
+        if lock(&self.state).place == Where::There(line.with) {
+            return Ok(false);
+        }
+        let pages = self.pages.here_of_disk(line.with, FILLS);
+        if pages.is_empty() {
+            return Ok(false);
+        }
+        let piece = Piece::of(&pages, &self.pages.pieces(&pages));
+        self.give_away(line, &piece, true)?;
+        Ok(true)
+    }
+
+    fn give_away(&self, line: &Arc<Line>, piece: &Piece, both: bool) -> Result<(), Trouble> {
+        link::give_away(&lock(&line.link.ask), piece, both)
+            .context("the other server takes no pages")
+            .map_err(|error| line.lost(error))?;
+        self.pages
+            .moved(&piece.pages, &piece.contents, line.with, both);
+        count(&self.counts.filled, piece.pages.len() as u64);
+        Ok(())
+    }
+
+    /// Has the processors leave each time something asks for it, until the machine ends.
+    pub fn leaves(&self) -> anyhow::Result<()> {
+        loop {
+            let why = {
+                let mut state = lock(&self.state);
+                loop {
+                    match (state.place, state.asked) {
+                        (Where::Ended, _) => return Ok(()),
+                        (Where::Here, Some(Why::Called)) => {
+                            let wait = state.since + state.cost * CALLED_AFTER - now();
+                            if wait <= 0.0 {
+                                break Why::Called;
+                            }
+                            state = self.wait_for(state, wait);
+                        }
+                        (Where::Here, Some(why)) if state.held == 0 => break why,
+                        _ => state = self.wait(state),
+                    }
+                }
+            };
+            if let Err(trouble) = self.leave(why) {
+                self.bear(trouble)?;
+            }
+        }
+    }
+
+    /// Where the processors go for `why`.
+    fn goal(&self, why: Why) -> Place {
+        match why {
+            _ if self.me != HOME => HOME,
+            Why::Page(page) => self.pages.whose(page),
+            Why::Full(place) => place,
+            Why::Device | Why::Called | Why::Due => HOME,
+        }
+    }
+
+    fn leave(&self, why: Why) -> Result<(), Trouble> {
+        let _crossing = lock(&self.crossing);
+        let began = now();
+        let to = self.goal(why);
+        let line = self.line(to);
+        let since = {
+            let mut state = lock(&self.state);
+            if state.place != Where::Here || state.held != 0 {
+                return Ok(());
+            }
+            state.asked = None;
+            if line.is_none() && to != DISK {
+                // The server they were to go to was lost: what waits for its memory is seen to here.
+                return Ok(());
+            }
+            state.place = Where::Leaving;
+            state.went_for = match why {
+                Why::Page(page) => Some(page),
+                Why::Device | Why::Called | Why::Full(_) | Why::Due => None,
+            };
+            if let Some(from) = state.from.filter(|_| line.is_some()) {
+                let processors = self.processors.vcpus().len();
+                let cut = state.went_for.is_none();
+                let verdict = lock(&self.hunger).verdict(began, processors, state.cost, cut);
+                if let Some(from) = self.line(from) {
+                    *lock(&from.verdict) = Some(verdict);
+                }
+            }
+            state.since
+        };
+        if self.processors.pause() == Paused::Ended {
+            // The machine switched itself off, or a processor of it failed: whoever holds it is told already.
+            lock(&self.state).place = Where::Ended;
+            self.changed.notify_all();
+            return Ok(());
+        }
+        let stopped = now();
+        let undone = self.beside.still()?;
+        let stilled = now();
+        let Some(line) = line else {
+            self.tidy();
+            self.note(&format_args!(
+                "{began:.4} tidy stay_ms={:.1} stop_ms={:.1} still_ms={:.1} tidy_ms={:.1}",
+                (began - since) * 1e3,
+                (stopped - began) * 1e3,
+                (stilled - stopped) * 1e3,
+                (now() - stilled) * 1e3,
+            ));
+            return Ok(());
+        };
+        let mut carried = Vec::with_capacity(self.processors.vcpus().len() << 13);
+        let time = {
+            let first = self.processors.vcpus().first();
+            let first = first.context("the machine has no processor")?;
+            line.carrier
+                .take_chips(&self.vm, &lock(first), &mut carried)?
+        };
+        for (id, vcpu) in self.processors.vcpus().iter().enumerate() {
+            line.carrier
+                .take(&lock(vcpu), &mut carried)
+                .with_context(|| format!("cannot take the state of processor {id}"))?;
+        }
+        let taken = now();
+        if self.me == HOME {
+            *lock(&self.left_at) = Some(time);
+        }
+        // From here on nothing on this server touches the machine's memory, and no page of it is brought any more.
+        count(&self.counts.left, 1);
+        count(&line.went, 1);
+        {
+            let mut state = lock(&self.state);
+            state.place = Where::There(to);
+            state.undone = undone;
+        }
+        self.changed.notify_all();
+        drop(lock(&self.serving));
+        let changes = self.pages.leave(to);
+        self.keeps(&changes);
+        let sent = self.send(&line, &changes, &carried, (began, time.read()));
+        let sent_at = now();
+        // Gone or not, that server has these for its own now, or the disk.
+        self.pages.forget(to, &changes.dropped);
+        self.beside.heard()?;
+        let (own, bytes) = sent.map_err(|error| line.lost(error))?;
+        let both = self.pages.counts();
+        self.note(&format_args!(
+            "{began:.4} leave {} {why:x?} to={to} stay_ms={:.1} stop_ms={:.1} still_ms={:.1} take_ms={:.1} send_ms={:.1} forget_ms={:.1} took={} changed={} dropped={} own={own} both={} home={}",
+            self.name(),
+            (began - since) * 1e3,
+            (stopped - began) * 1e3,
+            (stilled - stopped) * 1e3,
+            (taken - stilled) * 1e3,
+            (sent_at - taken) * 1e3,
+            (now() - sent_at) * 1e3,
+            changes.took.len(),
+            changes.changed.pages.len(),
+            changes.dropped.len(),
+            both.both,
+            both.home,
+        ));
+        count(&self.counts.sent, bytes);
+        count(
+            &self.counts.moved,
+            changes.changed.contents.len() as u64 + (own * PAGE) as u64,
+        );
+        self.pages.seal(to);
+        Ok(())
+    }
+
+    /// Has the disk have what of the memory leaves here for good, as it is now.
+    fn keeps(&self, changes: &Changes) {
+        let Some(keeper) = &self.keeper else {
+            return;
+        };
+        let mut pages = changes.unkept.clone();
+        pages.sort_unstable();
+        let pieces = pages.chunks(PIECE);
+        let pieces = pieces.map(|part| Piece::of(part, &self.pages.pieces(part)));
+        keeper.keep(pieces.collect());
+    }
+
+    /// Puts what is here of the disk's memory back, as far as it is too much, while the processors and the devices stand
+    /// still; they go on then.
+    fn tidy(&self) {
+        {
+            let _serving = lock(&self.serving);
+            let changes = self.pages.leave(DISK);
+            self.keeps(&changes);
+            self.pages.forget(DISK, &changes.dropped);
+            self.pages.seal(DISK);
+        }
+        lock(&self.state).place = Where::Here;
+        self.beside.again(Vec::new(), &|| self.processors.resume());
+        self.changed.notify_all();
+    }
+
+    /// Sends what goes with the processors: how many pages whole, and how many bytes in all.
+    fn send(
+        &self,
+        line: &Line,
+        changes: &Changes,
+        carried: &[u8],
+        (began, read): (f64, f64),
+    ) -> anyhow::Result<(usize, u64)> {
+        let own = self.beside.wrote(&self.pages)?;
+        for part in own.chunks(PIECE) {
+            link::send_pages(&line.link.cross, part, &self.pages.pieces(part))
+                .context("what was written cannot cross")?;
+        }
+        let touches = self.beside.touches();
+        let changed = &changes.changed;
+        let mut message = Out(Vec::with_capacity(carried.len() + (1 << 16)));
+        let verdict = lock(&line.verdict).take().unwrap_or(Verdict::Nothing);
+        message
+            .word(verdict.said())
+            .time(line.ahead())
+            .time(began)
+            .time(read)
+            .words(&changes.took)
+            .words(&changed.pages)
+            .words(&changes.dropped)
+            .word(touches.len() as u32);
+        for touch in &touches {
+            message
+                .word(u32::from(touch.ports))
+                .long(touch.address)
+                .bytes(&touch.data);
+        }
+        for lines in &changed.lines {
+            message.long(*lines);
+        }
+        let moved = changed.contents.len() as u64;
+        message.bytes(carried).long(moved);
+        link::send(&line.link.cross, &message, &changed.contents)
+            .context("the processors cannot cross")?;
+        let bytes = message.0.len() as u64 + moved + (own.len() * PAGE) as u64;
+        Ok((own.len(), bytes))
+    }
+
+    /// Takes the processors in each time they come from the server of `line`, until it is gone.
+    pub fn arrives(&self, line: &Arc<Line>) -> Result<(), Trouble> {
+        let mut message = Vec::new();
+        let mut own = Vec::new();
+        loop {
+            let came = link::comes(&line.link.cross, &mut message)
+                .context("the other server is gone")
+                .map_err(|error| line.lost(error))?;
+            match came {
+                Came::Own(piece) if self.me == HOME => own.push(piece),
+                Came::Own(_) => {
+                    return Err(line.lost(anyhow::anyhow!("the home gives its pages away")));
+                }
+                Came::Processors(message) => {
+                    self.arrive(line, message, std::mem::take(&mut own))?;
+                }
+            }
+        }
+    }
+
+    fn arrive(&self, line: &Arc<Line>, message: &[u8], own: Vec<Piece>) -> Result<(), Trouble> {
+        let _crossing = lock(&self.crossing);
+        // That server was given up meanwhile, and the processors went on here.
+        if line.gone.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let read_at = now();
+        let there = lock(&self.state).place;
+        if there == Where::Ended {
+            return Ok(());
+        }
+        if there != Where::There(line.with) {
+            return Err(line.lost(anyhow::anyhow!("processors came that are not there")));
+        }
+        let heard = Arrived::read(message).map_err(|error| line.lost(error))?;
+        // Both ways by the same comparison of the two clocks, so that what is wrong with it cancels.
+        let ahead = match self.me {
+            HOME => heard.compared,
+            _ => {
+                line.ahead
+                    .store(heard.compared.to_bits(), Ordering::Relaxed);
+                -heard.compared
+            }
+        };
+        let (began, clock_read) = (heard.began - ahead, heard.read - ahead);
+        let whole: Vec<u32> = own
+            .iter()
+            .flat_map(|piece| piece.pages.iter().copied())
+            .collect();
+        let came = Heard {
+            took: &heard.took,
+            pages: &heard.changed,
+            lines: &heard.lines,
+            contents: heard.contents,
+            dropped: &heard.dropped,
+            own: &whole,
+        };
+        self.pages
+            .arrive(line.with, came)
+            .map_err(|error| line.lost(error))?;
+        // From here on what the processors did there counts, whatever becomes of that server.
+        if let Some(keeper) = &self.keeper {
+            keeper.keep(own);
+        }
+        let paged = now();
+        {
+            let mut state = lock(&self.state);
+            if state.place == Where::Ended {
+                return Ok(());
+            }
+            state.place = Where::Arriving;
+        }
+        let kept = lock(&self.left_at).take();
+        let mut carried = heard.carried;
+        let offset = line
+            .carrier
+            .set_chips(&self.vm, &mut carried, clock_read, kept)?;
+        for (id, vcpu) in self.processors.vcpus().iter().enumerate() {
+            line.carrier
+                .set(&lock(vcpu), &mut carried, offset)
+                .with_context(|| format!("cannot set the state of processor {id}"))?;
+        }
+        let (went_for, cost) = {
+            let mut state = lock(&self.state);
+            if state.place == Where::Ended {
+                return Ok(());
+            }
+            state.place = Where::Here;
+            state.since = now();
+            state.came += 1;
+            state.from = Some(line.with);
+            // A call may be quicker than the processors it is for.
+            state.asked = (state.called == state.came).then_some(Why::Called);
+            let cost = (state.since - began).clamp(1e-5, 10.0);
+            state.cost = match self.counts.came.load(Ordering::Relaxed) {
+                0 => cost,
+                _ => state.cost * 0.9 + cost * 0.1,
+            };
+            count(&self.counts.crossing_us, (cost * 1e6) as u64);
+            (state.went_for.take(), state.cost)
+        };
+        {
+            let mut hunger = lock(&self.hunger);
+            if let Some(page) = went_for
+                && hunger.learn(heard.verdict)
+            {
+                self.pages.in_vain(page);
+            }
+            hunger.come(now(), cost);
+        }
+        count(&self.counts.came, 1);
+        let set = now();
+        let touched = heard.touches.len();
+        self.beside
+            .again(heard.touches, &|| self.processors.resume());
+        self.changed.notify_all();
+        self.note(&format_args!(
+            "{read_at:.4} arrive {} from={} way_ms={:.1} pages_ms={:.1} set_ms={:.1} again_ms={:.1} touches={touched} changed={} own={}",
+            self.name(),
+            line.with,
+            (read_at - clock_read) * 1e3,
+            (paged - read_at) * 1e3,
+            (set - paged) * 1e3,
+            (now() - set) * 1e3,
+            heard.changed.len(),
+            whole.len(),
+        ));
+        Ok(())
+    }
+
+    /// Has the machine's processors come here and stay while `act` runs.
+    pub fn while_here<T>(&self, act: impl FnOnce() -> T) -> T {
+        {
+            let mut state = lock(&self.state);
+            state.held += 1;
+            while !matches!(state.place, Where::Here | Where::Ended) {
+                if matches!(state.place, Where::There(_)) {
+                    drop(state);
+                    self.call();
+                    state = lock(&self.state);
+                    if !matches!(state.place, Where::There(_)) {
+                        continue;
+                    }
+                }
+                state = self.wait_for(state, 0.1);
+            }
+        }
+        let done = act();
+        lock(&self.state).held -= 1;
+        self.changed.notify_all();
+        done
+    }
+
+    /// Holds the processors here from now on, or lets them go again.
+    pub fn hold(&self, held: bool) {
+        let mut state = lock(&self.state);
+        state.held = match held {
+            true => state.held + 1,
+            false => state.held.saturating_sub(1),
+        };
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    /// Calls the processors here, from the server that they are on.
+    pub fn call(&self) {
+        let place = lock(&self.state).place;
+        let Where::There(there) = place else {
+            return;
+        };
+        let Some(line) = self.line(there) else {
+            return;
+        };
+        count(&self.counts.called, 1);
+        let mut word = [COME; 9];
+        word[1..].copy_from_slice(&line.went.load(Ordering::Relaxed).to_le_bytes());
+        let _ = lock(&line.link.call).write_all(&word);
+    }
+
+    /// The machine's home calls the processors from the `stay`th time they came here.
+    pub fn called(&self, stay: u64) {
+        let here = {
+            let mut state = lock(&self.state);
+            state.called = stay;
+            state.came == stay && state.place == Where::Here
+        };
+        if here {
+            self.ask_to_go(Why::Called);
+        }
+    }
+
+    /// Waits until the machine has ended.
+    pub fn until_ended(&self) {
+        let mut state = lock(&self.state);
+        while state.place != Where::Ended {
+            state = self.wait(state);
+        }
+    }
+
+    /// Has the machine end here.
+    pub fn end(&self) {
+        lock(&self.state).place = Where::Ended;
+        self.changed.notify_all();
+    }
+}
+
+/// What a home says to a server that lends to its machine.
+pub const COME: u8 = 1;
+pub const CLOCK: u8 = 2;
+pub const DONE: u8 = 0;
+
+/// What came with the processors.
+struct Arrived<'a> {
+    verdict: Verdict,
+    compared: f64,
+    began: f64,
+    read: f64,
+    took: Vec<u32>,
+    changed: Vec<u32>,
+    dropped: Vec<u32>,
+    touches: Vec<Touch>,
+    lines: Vec<u64>,
+    carried: &'a [u8],
+    contents: &'a [u8],
+}
+
+impl<'a> Arrived<'a> {
+    fn read(message: &'a [u8]) -> anyhow::Result<Self> {
+        let mut read = In(message);
+        let verdict = Verdict::heard(read.word()?);
+        let (compared, began, clock_read) = (read.time()?, read.time()?, read.time()?);
+        let (took, changed, dropped) = (read.words()?, read.words()?, read.words()?);
+        let touch = |read: &mut In<'a>| {
+            Ok(Touch {
+                ports: read.word()? != 0,
+                address: read.long()?,
+                data: read.bytes()?.to_vec(),
+            })
+        };
+        let touches = (0..read.word()?).map(|_| touch(&mut read));
+        let touches = touches.collect::<anyhow::Result<_>>()?;
+        let lines = changed.iter().map(|_| read.long());
+        Ok(Self {
+            verdict,
+            compared,
+            began,
+            read: clock_read,
+            touches,
+            lines: lines.collect::<anyhow::Result<_>>()?,
+            carried: read.bytes()?,
+            contents: read.bytes()?,
+            took,
+            changed,
+            dropped,
+        })
+    }
+}
+
+/// Runs `act` for the machine on a thread of its own, until it ends.
+pub fn spawn(
+    name: &str,
+    side: &Arc<Side>,
+    act: impl FnOnce(&Arc<Side>) -> anyhow::Result<()> + Send + 'static,
+) -> std::io::Result<()> {
+    let running = {
+        let side = side.clone();
+        let thread = std::thread::Builder::new().name(name.into());
+        thread.spawn(move || {
+            if let Err(error) = act(&side) {
+                side.fail(&error);
+            }
+        })?
+    };
+    lock(&side.running).push(running);
+    Ok(())
+}
+
+/// Runs `act` on a thread of its own for as long as the server of `line` is there.
+pub fn attend(
+    name: &str,
+    side: &Arc<Side>,
+    line: &Arc<Line>,
+    act: impl FnOnce(&Side, &Arc<Line>) -> Result<(), Trouble> + Send + 'static,
+) -> std::io::Result<()> {
+    let line = line.clone();
+    spawn(name, side, move |side| match act(side, &line) {
+        Ok(()) => Ok(()),
+        Err(trouble) => side.bear(trouble),
+    })
+}
