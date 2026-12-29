@@ -1,0 +1,292 @@
+virtax's installer takes the line in the cluster file that has a worker lend.
+
+diff --git a/installer/cluster.example.toml b/installer/cluster.example.toml
+index 4c22a1e2a..49553bcde 100644
+--- a/installer/cluster.example.toml
++++ b/installer/cluster.example.toml
+@@ -348,6 +348,12 @@ spare = 2
+ #   - "each" (default): a connection of its own for each call.
+ #   - "shared": every call on one connection.
+ # move_connections = "each"
++# Optional: lend some of this worker's memory to another worker (x86-64 only). A
++# machine that does not fit into what that worker has left then lives on both, its
++# processors on one of the two at a time. This worker offers its own machines less by
++# as much, and the other one offers its machines more. What the two say to each other,
++# on port 7404, is neither encrypted nor signed: they need a network of their own.
++# lend = { to = "worker-0", memory = "16GiB" }
+ # Optional: how a moving machine's memory is read: "mapping" (default) or "module"
+ # (default, and the only choice, with put_away).
+ # move_reader = "mapping"
+diff --git a/installer/src/answers_tests.rs b/installer/src/answers_tests.rs
+index dc663f688..ce56dbf01 100644
+--- a/installer/src/answers_tests.rs
++++ b/installer/src/answers_tests.rs
+@@ -188,7 +188,7 @@ fn only_a_cluster_file_with_a_range_that_says_answers_sets_them() {
+ fn the_release_build_says_its_nodes_know_answers() {
+     let build = include_str!("../../release/manifest");
+     assert!(build.contains(
+-        r#""knows": ["ranges.answers", "ranges.largest_segment", "common.raise_after", "common.usage_reports", "own.evpn", "common.reserved", "own.api_listen"]"#
++        r#""knows": ["ranges.answers", "ranges.largest_segment", "common.raise_after", "common.usage_reports", "own.evpn", "common.reserved", "own.api_listen", "worker.lend"]"#
+     ));
+ }
+ 
+diff --git a/installer/src/render.rs b/installer/src/render.rs
+index f19c58a6a..817e1af46 100644
+--- a/installer/src/render.rs
++++ b/installer/src/render.rs
+@@ -1,4 +1,5 @@
+ use std::collections::BTreeMap;
++use std::net::{IpAddr, SocketAddr};
+ 
+ use anyhow::{Context, Result, bail};
+ use serde::Serialize;
+@@ -7,8 +8,8 @@ use virtax_cluster::{Configuration, Overcommit};
+ use virtax_fabric_endpoint::Endpoint;
+ 
+ use crate::spec::{
+-    ClusterSpec, ControlNode, IngressNode, NvmeTargetSpec, StoragePoolSpec, TelemetrySpec,
+-    WorkerNode,
++    ClusterSpec, ControlNode, IngressNode, LEND_PORT, NvmeTargetSpec, StoragePoolSpec,
++    TelemetrySpec, WorkerNode,
+ };
+ use crate::ssh::shell_quote;
+ use crate::state::ClusterState;
+@@ -84,7 +85,7 @@ pub fn render_all(spec: &ClusterSpec, state: &ClusterState) -> Result<RenderedCl
+         validate_virtax_config(&node.name, &worker_toml)?;
+         validate_worker_endpoint(&node.name, &worker_toml)?;
+         let storage_toml = render_storage_toml(node, spec.cluster.telemetry.as_ref())?;
+-        let worker_env = render_worker_env(node)?;
++        let worker_env = render_worker_env(spec, node)?;
+         workers.push(RenderedWorker {
+             worker_toml,
+             storage_toml,
+@@ -762,7 +763,7 @@ fn render_storage_toml(node: &WorkerNode, telemetry: Option<&TelemetrySpec>) ->
+     })
+ }
+ 
+-fn render_worker_env(node: &WorkerNode) -> Result<String> {
++fn render_worker_env(spec: &ClusterSpec, node: &WorkerNode) -> Result<String> {
+     let mut args = Vec::new();
+     if let Some(outside) = &node.outside {
+         args.push("--outside".to_owned());
+@@ -784,6 +785,22 @@ fn render_worker_env(node: &WorkerNode) -> Result<String> {
+         args.push("--public-ports".to_owned());
+         args.push(span.clone());
+     }
++    // The lender is told where it listens, and the borrower where it finds the lender.
++    let lends = node
++        .lend
++        .as_ref()
++        .map(|lending| ("--lend", node.listen_ip(), lending.memory));
++    let borrows = spec
++        .lender_of(node)
++        .map(|(lender, memory)| ("--borrow", IpAddr::V4(lender.at), memory));
++    for (flag, at, memory) in lends.into_iter().chain(borrows) {
++        args.push(flag.to_owned());
++        args.push(format!(
++            "{},{}",
++            SocketAddr::new(at, LEND_PORT),
++            memory.0 >> 20
++        ));
++    }
+     if node.single_node {
+         args.extend(crate::one_host::WORKER_FLAGS.map(str::to_owned));
+     }
+diff --git a/installer/src/spec.rs b/installer/src/spec.rs
+index 8f9a3edc5..f98f48f79 100644
+--- a/installer/src/spec.rs
++++ b/installer/src/spec.rs
+@@ -297,6 +297,17 @@ impl ControlNode {
+     }
+ }
+ 
++/// The port at which a worker lends its memory to another's machines.
++pub const LEND_PORT: u16 = 7404;
++
++/// How much of its memory a worker lends, and to the machines of which worker.
++#[derive(Debug, Clone, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Lending {
++    pub to: String,
++    pub memory: Size,
++}
++
+ #[derive(Debug, Clone, Deserialize)]
+ #[serde(deny_unknown_fields)]
+ pub struct WorkerNode {
+@@ -327,6 +338,9 @@ pub struct WorkerNode {
+     /// How a move's calls reach the worker the machine moves to: `"each"` (a connection of
+     /// its own for each call, default) or `"shared"` (all of them on one connection)
+     pub move_connections: Option<MoveConnections>,
++    /// How much of its memory this worker lends to machines of another worker that do not fit into
++    /// that one alone (`lend = { to = "worker-0", memory = "16GiB" }`); x86-64 only
++    pub lend: Option<Lending>,
+     /// Optional directory for OCI image conversion scratch files (`--scratch`)
+     pub scratch: Option<String>,
+     /// Optional directory for VMM assets cache (`--vmm-assets`)
+@@ -678,7 +692,49 @@ impl ClusterSpec {
+         Ok(spec)
+     }
+ 
++    /// The worker that lends to `node`, and how much.
++    pub fn lender_of(&self, node: &WorkerNode) -> Option<(&WorkerNode, Size)> {
++        self.worker.iter().find_map(|worker| {
++            let lending = worker.lend.as_ref()?;
++            (lending.to == node.name).then_some((worker, lending.memory))
++        })
++    }
++
++    /// Each worker lends to one other at most, or borrows from one, and not both: a machine lives on
++    /// two servers, no more.
++    fn check_lending(&self) -> Result<()> {
++        let mut lent_to = BTreeMap::new();
++        for node in &self.worker {
++            let Some(Lending { to, memory }) = &node.lend else {
++                continue;
++            };
++            if *to == node.name || !self.worker.iter().any(|worker| worker.name == *to) {
++                bail!(
++                    "worker '{}' lends to {to:?}, which is no other worker of this cluster",
++                    node.name
++                );
++            }
++            if memory.0 < 1 << 20 {
++                bail!("worker '{}' lend.memory must be at least 1MiB", node.name);
++            }
++            if let Some(other) = lent_to.insert(to, &node.name) {
++                bail!(
++                    "workers '{other}' and '{}' both lend to '{to}': a machine lives on two servers at most",
++                    node.name
++                );
++            }
++            if self.lender_of(node).is_some() {
++                bail!(
++                    "worker '{}' lends to '{to}' and borrows itself: it can do one of the two",
++                    node.name
++                );
++            }
++        }
++        Ok(())
++    }
++
+     pub fn validate(&self) -> Result<()> {
++        self.check_lending()?;
+         let url = self.release.url.trim();
+         if !(url.starts_with("https://") || url.starts_with("http://")) {
+             bail!(
+diff --git a/installer/src/tests.rs b/installer/src/tests.rs
+index 45acec7f8..74be51a9f 100644
+--- a/installer/src/tests.rs
++++ b/installer/src/tests.rs
+@@ -975,6 +975,70 @@ size = "32GiB"
+     assert_eq!(config.own.longest(), 8);
+ }
+ 
++/// A worker that lends says so once in the cluster file, and both are told by their own flags: the
++/// lender where it listens, the borrower where it finds the lender. One that lends to none that is
++/// there, or borrows as well, is refused by name.
++#[test]
++fn a_worker_that_lends_is_known_to_the_one_that_borrows() {
++    let spec = |zero: &str, one: &str| {
++        let worker = |n: u8, more: &str| {
++            format!(
++                r#"
++[[worker]]
++name = "worker-{n}"
++ssh = "ubuntu@10.0.0.1{n}"
++at = "10.0.0.1{n}"
++listen = "0.0.0.0"
++{more}
++
++[worker.storage.target]
++host_nqn = "nqn.2026-01.net.example:worker-{n}"
++host_id = "00000000-0000-4000-8000-00000000000{n}"
++"#
++            )
++        };
++        let shared = r#"
++[cluster.worker.storage.target]
++paths = ["10.0.0.100:4420"]
++subsystem = "nqn.2026-01.net.example:disks"
++
++[cluster.worker.storage.pools.shared]
++nguid = "e8f1a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b"
++
++[[control]]
++name = "ctl-0"
++ssh = "ubuntu@10.0.0.1"
++at = "10.0.0.1"
++"#;
++        ClusterSpec::parse(&format!("{shared}{}{}", worker(0, zero), worker(1, one)))
++    };
++    let lend =
++        |to: &str, memory: &str| format!("lend = {{ to = \"{to}\", memory = \"{memory}\" }}");
++    let parsed = spec("", &lend("worker-0", "16GiB")).expect("a spec");
++    let temp = TempDir::new().expect("temp dir");
++    let state = ClusterState::load_or_init(temp.path(), true).expect("init state");
++    let rendered = render_all(&parsed, &state).expect("render cluster");
++    let env = |n: usize| rendered.workers[n].worker_env.as_str();
++    assert_eq!(
++        env(0),
++        "VIRTAX_WORKER_ARGS=\"--borrow 10.0.0.11:7404,16384\"\n"
++    );
++    assert_eq!(env(1), "VIRTAX_WORKER_ARGS=\"--lend 0.0.0.0:7404,16384\"\n");
++    for (zero, one, why) in [
++        (lend("worker-0", "1GiB"), String::new(), "no other worker"),
++        (lend("worker-9", "1GiB"), String::new(), "no other worker"),
++        (lend("worker-1", "1KiB"), String::new(), "at least 1MiB"),
++        (
++            lend("worker-1", "1GiB"),
++            lend("worker-0", "1GiB"),
++            "borrows itself",
++        ),
++    ] {
++        let refused = format!("{:#}", spec(&zero, &one).expect_err("a wrong spec"));
++        assert!(refused.contains(why), "{refused}");
++    }
++}
++
+ /// A worker given `move_connections` has it rendered into its own section
+ /// as given; a word it does not know is refused, naming the setting and the
+ /// word.
+diff --git a/installer/src/up.rs b/installer/src/up.rs
+index d35a6e4bf..b06051f08 100644
+--- a/installer/src/up.rs
++++ b/installer/src/up.rs
+@@ -129,6 +129,9 @@ pub(crate) const RESERVED: &str = "common.reserved";
+ /// The key a release's control node must know before a control node's own part is given `api_listen`.
+ pub(crate) const OWN_API_LISTEN: &str = "own.api_listen";
+ 
++/// The key a release's worker must know before one lends memory to another.
++pub(crate) const WORKER_LEND: &str = "worker.lend";
++
+ /// A key of the cluster file that a node of an older release refuses: how the
+ /// manifest's `knows` names it, what the cluster file sets, and the key as a
+ /// person leaves it out.
+@@ -201,6 +204,13 @@ pub(crate) fn strict_keys(spec: &ClusterSpec) -> Vec<Strict> {
+             key: "api_listen",
+         });
+     }
++    if spec.worker.iter().any(|node| node.lend.is_some()) {
++        keys.push(Strict {
++            knows: WORKER_LEND,
++            sets: "a worker lends memory",
++            key: "lend",
++        });
++    }
+     keys
+ }
+ 
+diff --git a/release/manifest b/release/manifest
+index 73400f6d9..706966d86 100755
+--- a/release/manifest
++++ b/release/manifest
+@@ -34,7 +34,7 @@ manifest = {
+     "guest_source": source,
+     "guest_files": files,
+     "guest_change": change,
+-    "knows": ["ranges.answers", "ranges.largest_segment", "common.raise_after", "common.usage_reports", "own.evpn", "common.reserved", "own.api_listen"],
++    "knows": ["ranges.answers", "ranges.largest_segment", "common.raise_after", "common.usage_reports", "own.evpn", "common.reserved", "own.api_listen", "worker.lend"],
+     "applies": json.loads(os.environ["VIRTAX_APPLIES"]),
+ }
+ # The C library the programs need at the least (release/glibc-needed), when the build says it.
