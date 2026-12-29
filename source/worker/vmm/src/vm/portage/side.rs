@@ -8,6 +8,7 @@
 
 use std::collections::VecDeque;
 use std::io::Write;
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -19,10 +20,10 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::carried::{Carrier, Time};
 use super::hunger::{Hunger, Verdict};
-use super::keeper::{Keeper, PIECE, Piece};
+use super::keeper::{Contents, Keeper, PIECE, Piece};
 use super::link::{self, Asked, Came, In, Link, Out, now};
 use super::lock;
-use super::pages::{Changes, Choice, DISK, Fault, HOME, Heard, PAGE, Pages, Place, Run};
+use super::pages::{Changes, Choice, DISK, Fault, HOME, Heard, MOST, PAGE, Pages, Place, Run};
 use crate::vm::Ending;
 use crate::vm::vcpu::{Paused, Processors, Threads};
 
@@ -147,10 +148,33 @@ pub trait Beside: Send + Sync {
     fn again(&self, touches: Vec<Touch>, go: &dyn Fn());
 }
 
+/// Pages that another server was asked for.
+#[derive(Clone, Copy)]
+struct Asking {
+    run: Run,
+    /// When, and whether a processor waits for the first of them.
+    began: f64,
+    processor: bool,
+}
+
+/// What the other server of a line still owes this one: an answer to everything that it was asked, one after another.
+#[derive(Default)]
+struct Owed {
+    /// None for pages that it was given.
+    answers: VecDeque<Option<Asking>>,
+    /// How many answers came so far, and whether there will be no more.
+    came: u64,
+    over: bool,
+}
+
 /// What this server has of another one.
 pub struct Line {
     pub with: Place,
     pub link: Link,
+    /// Where what [`Link::ask`] asks is answered.
+    answers: TcpStream,
+    owed: Mutex<Owed>,
+    came: Condvar,
     carrier: Carrier,
     /// The lending server's clock less the home's, in seconds, as the bits of an f64: at home as the clocks were last
     /// compared, and there as the processors brought it along.
@@ -166,8 +190,12 @@ pub struct Line {
 impl Line {
     pub fn new(with: Place, link: Link, carrier: Carrier, ahead: f64) -> anyhow::Result<Arc<Self>> {
         link.settle()?;
+        let answers = lock(&link.ask).try_clone()?;
         Ok(Arc::new(Self {
             with,
+            answers,
+            owed: Mutex::default(),
+            came: Condvar::new(),
             cut: Box::new(link.cutter()?),
             link,
             carrier,
@@ -190,6 +218,43 @@ impl Line {
     /// The other server is not what it should be: `error` says how that shows.
     pub fn lost(self: &Arc<Self>, error: impl Into<anyhow::Error>) -> Trouble {
         Trouble::Lost(self.clone(), error.into())
+    }
+
+    /// Asks the other server for something, as `say` does: which of its answers will be the one to that.
+    fn asks(
+        self: &Arc<Self>,
+        asking: Option<Asking>,
+        say: impl FnOnce(&TcpStream) -> std::io::Result<()>,
+    ) -> Result<u64, Trouble> {
+        let with = lock(&self.link.ask);
+        let answer = {
+            let mut owed = lock(&self.owed);
+            if owed.over {
+                return Err(self.lost(anyhow::anyhow!("the other server answers no more")));
+            }
+            owed.answers.push_back(asking);
+            owed.came + owed.answers.len() as u64
+        };
+        say(&with)
+            .context("the other server cannot be asked")
+            .map_err(|error| self.lost(error))?;
+        Ok(answer)
+    }
+
+    /// Waits as long as `waits` says so of what the other server owes; false when it answers no more.
+    fn until(&self, waits: impl Fn(&Owed) -> bool) -> bool {
+        let owed = lock(&self.owed);
+        let waits = |owed: &mut Owed| !owed.over && waits(owed);
+        let owed = self.came.wait_while(owed, waits);
+        !owed.unwrap_or_else(PoisonError::into_inner).over
+    }
+
+    /// Waits for the `answer`th answer.
+    fn answered(self: &Arc<Self>, answer: u64) -> Result<(), Trouble> {
+        match self.until(|owed| owed.came < answer) {
+            true => Ok(()),
+            false => Err(self.lost(anyhow::anyhow!("the other server answers no more"))),
+        }
     }
 }
 
@@ -328,8 +393,9 @@ impl Side {
 
     /// Goes on without the server of `line`: what it had is on this server's disk. Back once that is so.
     pub fn lose(&self, line: &Arc<Line>, error: &anyhow::Error) -> anyhow::Result<()> {
-        // Whoever waits for that server waits no longer, and makes room for this.
+        // Whoever waits for that server waits no longer, and makes room for this. Nothing of its is put here any more.
         line.cut();
+        line.until(|_| true);
         let began = now();
         let _crossing = lock(&self.crossing);
         let serving = lock(&self.serving);
@@ -417,6 +483,7 @@ impl Side {
         match self.pages.choose(fault.page, fault.thread, processor) {
             Choice::Mine => self.pages.make(fault.page)?,
             Choice::Wake => self.pages.wake(fault.page, 1),
+            Choice::Coming => {}
             Choice::Take => self.pages.take(fault.page, self.me)?,
             Choice::Bring {
                 from,
@@ -437,17 +504,18 @@ impl Side {
                     return Ok(());
                 }
                 self.bring(from, run, new, processor)?;
-                if processor && from != DISK {
-                    lock(&self.hunger).waited(began, now());
-                }
-                // Devices bring what they write into without a processor that waits for it, and so does memory that
-                // was nobody's yet.
-                if let Some(place) = self.pages.full() {
-                    self.ask_to_go(Why::Full(place));
-                }
+                self.is_full();
             }
         }
         Ok(())
+    }
+
+    /// Has the processors take what is too much here back to where it belongs. Devices bring what they write into
+    /// without a processor that waits for it, and so does memory that was nobody's yet.
+    fn is_full(&self) {
+        if let Some(place) = self.pages.full() {
+            self.ask_to_go(Why::Full(place));
+        }
     }
 
     /// Brings what a processor on its way out still waits for: it waits in a way that no signal ends.
@@ -468,8 +536,11 @@ impl Side {
             match self.pages.choose(fault.page, fault.thread, false) {
                 Choice::Mine => self.pages.make(fault.page)?,
                 Choice::Wake => self.pages.wake(fault.page, 1),
+                Choice::Coming => {}
                 Choice::Take => self.pages.take(fault.page, self.me)?,
-                Choice::Bring { from, run, new, .. } => self.bring(from, run, new, true)?,
+                Choice::Bring { from, run, new, .. } => {
+                    self.bring(from, run, new, true)?;
+                }
             }
             // Asked for again if the server that has it was lost just now.
             stuck.pop_front();
@@ -478,34 +549,72 @@ impl Side {
     }
 
     /// Has the pages of `run`, which are `from`'s, here too, for a processor or a device that waits for the first, or for
-    /// another server; `new` when their chunk belonged to nobody.
-    fn bring(&self, from: Place, run: Run, new: bool, processor: bool) -> Result<(), Trouble> {
+    /// another server; `new` when their chunk belonged to nobody. The disk's are here once this is back. Those of another
+    /// server come as it gives them, while others are asked for: this is the answer that they will come with.
+    fn bring(
+        &self,
+        from: Place,
+        run: Run,
+        new: bool,
+        processor: bool,
+    ) -> Result<Option<(Arc<Line>, u64)>, Trouble> {
         let began = now();
+        let asking = Asking {
+            run,
+            began,
+            processor,
+        };
         if from == DISK {
             let keeper = self.keeper.as_ref().context("nothing is kept here")?;
             let contents = keeper.read(run)?;
             if new {
                 self.pages.leave_to(run.first, DISK, self.me);
             }
-            self.pages.put(from, run, &contents, processor)?;
-        } else {
-            let line = self
-                .line(from)
-                .context("the server of a page is not there")?;
-            let mut contents = vec![0; run.count as usize * PAGE];
-            link::ask_for(&lock(&line.link.ask), run, new, &mut contents)
-                .context("the other server gives no pages")
-                .map_err(|error| line.lost(error))?;
-            if new {
-                self.pages.leave_to(run.first, from, from);
-            }
-            self.pages
-                .put(from, run, &contents, processor)
-                .with_context(|| format!("cannot put the pages {run:?} here"))?;
-            count(&self.counts.moved, contents.len() as u64);
+            self.put(from, asking, &contents)?;
+            return Ok(None);
         }
+        let line = self
+            .line(from)
+            .context("the server of a page is not there")?;
+        self.pages.asked(from, run, new);
+        let answer = line.asks(Some(asking), |with| link::ask_for(with, run, new));
+        // One that is on its way when a server goes away is told off as what comes from there ends.
+        let answer = answer.inspect_err(|_| self.pages.missed(run))?;
+        Ok(Some((line, answer)))
+    }
+
+    /// Brings what another server waits for and `which` tells, a run and its place, whose chunk may be nobody's: back once
+    /// there is no more of it. When a third server is lost over that, `which` tells anew.
+    fn brings(&self, which: impl Fn() -> Option<(Place, Run, bool)>) -> anyhow::Result<()> {
+        loop {
+            let asked = {
+                let _serving = lock(&self.serving);
+                let Some((from, run, new)) = which() else {
+                    return Ok(());
+                };
+                self.bring(from, run, new, false)
+            };
+            let brought = asked.and_then(|asked| match asked {
+                Some((line, answer)) => line.answered(answer),
+                None => Ok(()),
+            });
+            if let Err(trouble) = brought {
+                self.bear(trouble)?;
+            }
+        }
+    }
+
+    fn put(&self, from: Place, asking: Asking, contents: &[u8]) -> anyhow::Result<()> {
+        let Asking {
+            run,
+            began,
+            processor,
+        } = asking;
+        self.pages
+            .put(from, run, contents, processor)
+            .with_context(|| format!("cannot put the pages {run:?} here"))?;
         self.note(&format_args!(
-            "{began:.4} bring {} from={from} page={:x} count={} step={} new={new} processor={processor} ms={:.2}",
+            "{began:.4} bring {} from={from} page={:x} count={} step={} processor={processor} ms={:.2}",
             self.name(),
             run.first,
             run.count,
@@ -513,6 +622,57 @@ impl Side {
             (now() - began) * 1e3
         ));
         count(&self.counts.brought, u64::from(run.count));
+        Ok(())
+    }
+
+    /// Takes in what the server of `line` answers, until it is gone.
+    pub fn takes(&self, line: &Arc<Line>) -> Result<(), Trouble> {
+        let mut contents = Contents::new(MOST as usize);
+        let trouble = loop {
+            if let Err(trouble) = self.takes_one(line, &mut contents) {
+                break trouble;
+            }
+        };
+        let answers = {
+            let mut owed = lock(&line.owed);
+            owed.over = true;
+            std::mem::take(&mut owed.answers)
+        };
+        line.came.notify_all();
+        // Whoever waits for these asks again, once that server was given up.
+        for asking in answers.into_iter().flatten() {
+            self.pages.missed(asking.run);
+        }
+        Err(trouble)
+    }
+
+    fn takes_one(&self, line: &Arc<Line>, contents: &mut Contents) -> Result<(), Trouble> {
+        let pages = link::answered(&line.answers, contents)
+            .context("the other server gives no pages")
+            .map_err(|error| line.lost(error))?;
+        // It stays among what is owed until the pages are here.
+        let asking = lock(&line.owed).answers.front().copied();
+        match asking {
+            Some(Some(asking)) if asking.run.count as usize == pages => {
+                self.put(line.with, asking, &contents[..pages * PAGE])?;
+                count(&self.counts.moved, (pages * PAGE) as u64);
+                if asking.processor {
+                    lock(&self.hunger).waited(asking.began, now());
+                }
+            }
+            Some(None) if pages == 0 => {}
+            _ => {
+                let what = anyhow::anyhow!("the other server gives {pages} pages for others");
+                return Err(line.lost(what));
+            }
+        }
+        {
+            let mut owed = lock(&line.owed);
+            owed.answers.pop_front();
+            owed.came += 1;
+        }
+        line.came.notify_all();
+        self.is_full();
         Ok(())
     }
 
@@ -530,16 +690,14 @@ impl Side {
                     self.pages
                         .give(line.with, run, &mut contents)
                         .map_err(|error| line.lost(error))?;
-                    (&line.link.give)
-                        .write_all(&contents)
-                        .map_err(|error| line.lost(error))?;
+                    link::answer(&line.link.give, &contents).map_err(|error| line.lost(error))?;
                     count(&self.counts.given, u64::from(run.count));
                 }
                 Asked::Have { piece, both } => {
                     self.pages
                         .filled(line.with, &piece.pages, &piece.contents, both)
                         .map_err(|error| line.lost(error))?;
-                    link::done(&line.link.give).map_err(|error| line.lost(error))?;
+                    link::answer(&line.link.give, &[]).map_err(|error| line.lost(error))?;
                 }
             }
         }
@@ -551,16 +709,11 @@ impl Side {
         if self.me != HOME {
             return Ok(self.pages.take(run.first, HOME)?);
         }
-        loop {
-            let serving = lock(&self.serving);
-            let brought = match self.pages.taker(run.first, line.with) {
-                None => return Ok(()),
-                Some(HOME) => return Ok(self.pages.take(run.first, line.with)?),
-                Some(place) => self.bring(place, run, true, false),
-            };
-            drop(serving);
-            self.go_on(brought)?;
-        }
+        self.brings(|| match self.pages.taker(run.first, line.with)? {
+            HOME => None,
+            place => Some((place, run, true)),
+        })?;
+        Ok(self.pages.take(run.first, line.with)?)
     }
 
     /// Has what of `run` is at a third place here, for the server that asks for it.
@@ -568,23 +721,11 @@ impl Side {
         if self.me != HOME {
             return Ok(());
         }
-        loop {
-            let serving = lock(&self.serving);
-            let Some((place, part)) = self.pages.missing(run) else {
-                return Ok(());
-            };
-            let brought = self.bring(place, part, false, false);
-            drop(serving);
-            self.go_on(brought)?;
-        }
-    }
-
-    /// Goes on when a third server was lost over what was `done`: it is done again then.
-    fn go_on(&self, done: Result<(), Trouble>) -> Result<(), Trouble> {
-        match done {
-            Err(Trouble::Lost(line, error)) => Ok(self.lose(&line, &error)?),
-            done => done,
-        }
+        self.brings(|| {
+            let (place, part) = self.pages.missing(run)?;
+            Some((place, part, false))
+        })?;
+        Ok(())
     }
 
     /// Gives the server of `line` the next pages of the disk's from `after` on for its own; where to go on from, if there
@@ -625,9 +766,8 @@ impl Side {
     }
 
     fn give_away(&self, line: &Arc<Line>, piece: &Piece, both: bool) -> Result<(), Trouble> {
-        link::give_away(&lock(&line.link.ask), piece, both)
-            .context("the other server takes no pages")
-            .map_err(|error| line.lost(error))?;
+        let answer = line.asks(None, |with| link::give_away(with, piece, both))?;
+        line.answered(answer)?;
         self.pages
             .moved(&piece.pages, &piece.contents, line.with, both);
         count(&self.counts.filled, piece.pages.len() as u64);
@@ -736,7 +876,8 @@ impl Side {
         if self.me == HOME {
             *lock(&self.left_at) = Some(time);
         }
-        // From here on nothing on this server touches the machine's memory, and no page of it is brought any more.
+        // From here on nothing on this server touches the machine's memory, and no page of it is brought any more, once
+        // those are here that were asked for.
         count(&self.counts.left, 1);
         count(&line.went, 1);
         {
@@ -746,6 +887,10 @@ impl Side {
         }
         self.changed.notify_all();
         drop(lock(&self.serving));
+        let lines = lock(&self.lines).clone();
+        for line in lines {
+            line.until(|owed| !owed.answers.is_empty());
+        }
         let changes = self.pages.leave(to);
         self.keeps(&changes);
         let sent = self.send(&line, &changes, &carried, (began, time.read()));

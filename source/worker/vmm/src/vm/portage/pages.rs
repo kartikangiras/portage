@@ -12,7 +12,7 @@
 //!
 //! What touches a page that is not here waits in the host's kernel (userfaultfd) until it is.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -157,6 +157,8 @@ pub enum Choice {
     Mine,
     /// It is here: whoever waits goes on.
     Wake,
+    /// It was asked for already: whoever waits goes on once it comes.
+    Coming,
     /// Its chunk belonged to nobody: this server's from now on.
     Take,
     /// It is another place's: it is brought here, and the rest of `run` with it, or the processors go there. `new` when
@@ -271,6 +273,8 @@ struct Table {
     held: [u32; 256],
     room: [u32; 256],
     shares: Vec<Share>,
+    /// The pages that were asked for and are not here yet.
+    coming: HashSet<u32>,
     /// At home, whether the disk has each page of another place's that is here otherwise than it is here.
     stale: Vec<bool>,
     /// How often each page was written into after it was sealed.
@@ -621,6 +625,7 @@ impl Pages {
                 held: [0; 256],
                 room: rooms,
                 shares: shares.context("cannot map what the memory was")?,
+                coming: HashSet::new(),
                 stale: vec![false; total as usize],
                 broke: vec![0; total as usize],
                 loose: vec![false; chunks],
@@ -735,6 +740,9 @@ impl Pages {
         if table.here(page) {
             return Choice::Wake;
         }
+        if table.coming.contains(&page) {
+            return Choice::Coming;
+        }
         let new = owner == NOBODY;
         let from = match new {
             true if table.fits(self.me) => return Choice::Take,
@@ -775,7 +783,7 @@ impl Pages {
                 true => (page / PER_CHUNK) as usize == chunk && page < self.total,
                 false => table.owner.get(page as usize) == Some(&owner),
             };
-            theirs && !table.here(page)
+            theirs && !table.here(page) && !table.coming.contains(&page)
         };
         run.count = run.pages().take_while(|page| there(*page)).count() as u32;
         table.streams.entry(thread).or_default().next = run.after();
@@ -885,6 +893,38 @@ impl Pages {
         Ok(())
     }
 
+    /// The pages of `run` were asked of the place `from`; `new` when their chunk was nobody's: it is that place's.
+    pub fn asked(&self, from: Place, run: Run, new: bool) {
+        let mut table = lock(&self.table);
+        if new {
+            table.belongs(run.first, from, &[from]);
+        }
+        table.coming.extend(run.pages());
+    }
+
+    /// The pages of `run` do not come: whoever waits for them asks again.
+    pub fn missed(&self, run: Run) {
+        let mut table = lock(&self.table);
+        for page in run.pages() {
+            table.coming.remove(&page);
+        }
+        drop(table);
+        self.wake_all(run);
+    }
+
+    /// Whether any page of `run` is on its way here.
+    pub fn comes(&self, run: Run) -> bool {
+        let table = lock(&self.table);
+        run.pages().any(|page| table.coming.contains(&page))
+    }
+
+    fn wake_all(&self, run: Run) {
+        match run.step {
+            1 => self.wake(run.first, run.count),
+            _ => run.pages().for_each(|page| self.wake(page, 1)),
+        }
+    }
+
     /// Puts `contents`, the pages of `run` of the place `from`, here: at both from now on. `processor` when one waits
     /// for them, and not a device or another server.
     pub fn put(&self, from: Place, run: Run, contents: &[u8], processor: bool) -> io::Result<()> {
@@ -902,6 +942,7 @@ impl Pages {
             let table = &mut *table;
             let share = table.share(from).ok_or(io::ErrorKind::NotFound)?;
             for (page, contents) in run.pages().zip(contents.as_chunks::<PAGE>().0) {
+                table.coming.remove(&page);
                 if table.shares[share].has(page) {
                     continue;
                 }
@@ -910,8 +951,7 @@ impl Pages {
                 self.share(table, share, page, until, contents);
             }
         }
-        // Whoever waits for another of them asked for it, and is told then.
-        self.wake(run.first, 1);
+        self.wake_all(run);
         Ok(())
     }
 
@@ -1547,7 +1587,7 @@ fn runs(pages: &mut [u32]) -> impl Iterator<Item = (u32, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeSet, HashMap};
+    use std::collections::{BTreeSet, HashMap, VecDeque};
 
     use super::*;
     use crate::vm::memory::{self, Backing};
@@ -1574,6 +1614,8 @@ mod tests {
         /// place before, since they left the home.
         noted: BTreeSet<u32>,
         before: Vec<(usize, [u8; 8])>,
+        /// What is on its way to where the processors are: whose it is, whether one of them waits, and what comes.
+        coming: VecDeque<(Place, Run, bool, Vec<u8>)>,
         random: u64,
     }
 
@@ -1607,6 +1649,7 @@ mod tests {
                 wrote: vec![0; size as usize],
                 noted: BTreeSet::new(),
                 before: Vec::new(),
+                coming: VecDeque::new(),
                 random: seed | 1,
                 rooms,
             };
@@ -1667,6 +1710,9 @@ mod tests {
             if to != 0 && self.at != 0 {
                 self.cross(0, None);
             }
+            while !self.coming.is_empty() {
+                self.comes();
+            }
             let from = self.at;
             let changes = self.pages[from].leave(place(to));
             if from == 0 {
@@ -1722,7 +1768,14 @@ mod tests {
 
         /// A server that lends is gone, at whatever the machine is.
         fn loses(&mut self, server: usize) {
+            let (lost, others): (VecDeque<_>, _) = std::mem::take(&mut self.coming)
+                .into_iter()
+                .partition(|(from, ..)| self.at == server || *from == place(server));
+            self.coming = others;
             self.pages[0].lost(place(server)).unwrap();
+            for (_, run, ..) in lost {
+                self.pages[0].missed(run);
+            }
             self.there[server] = false;
             if self.at == server {
                 for (at, was) in self.before.drain(..).rev() {
@@ -1767,45 +1820,85 @@ mod tests {
             }
         }
 
+        /// The pages of `run`, which are `from`'s, as that gives them to the home.
+        fn given(&self, from: Place, run: Run, new: bool) -> Vec<u8> {
+            if from == DISK {
+                return run.pages().flat_map(|page| self.on_disk(page)).collect();
+            }
+            let mut contents = Vec::new();
+            let there = &self.pages[usize::from(from - HOME)];
+            if new {
+                there.take(run.first, HOME).unwrap();
+            }
+            there.give(HOME, run, &mut contents).unwrap();
+            contents
+        }
+
         /// Has the pages of `run`, which are `from`'s, at the home, too.
         fn fetch(&mut self, from: Place, run: Run, new: bool, processor: bool) {
-            let mut contents = Vec::new();
-            if from == DISK {
-                contents.extend(run.pages().flat_map(|page| self.on_disk(page)));
-            } else {
-                let there = &self.pages[usize::from(from - HOME)];
-                if new {
-                    there.take(run.first, HOME).unwrap();
-                }
-                there.give(HOME, run, &mut contents).unwrap();
-            }
+            let contents = self.given(from, run, new);
             if new {
                 self.pages[0].leave_to(run.first, from, from);
             }
             self.pages[0].put(from, run, &contents, processor).unwrap();
         }
 
+        /// The next pages from one of the servers that were asked for some are here.
+        fn comes(&mut self) {
+            let any = self.any(self.coming.len() as u64) as usize;
+            let from = self.coming[any].0;
+            let first = self.coming.iter().position(|(one, ..)| *one == from);
+            let (from, run, processor, contents) = self.coming.remove(first.unwrap()).unwrap();
+            assert!(self.pages[self.at].comes(run));
+            self.pages[self.at]
+                .put(from, run, &contents, processor)
+                .unwrap();
+            assert!(!self.pages[self.at].comes(run));
+        }
+
         /// Has `page` here, as the fault of a processor or a device does it.
         fn reach(&mut self, page: u32, processor: bool) {
-            loop {
+            while !self.asks(page, processor, true) {
+                if self.pages[self.at].comes(one(page)) {
+                    self.comes();
+                }
+            }
+        }
+
+        /// One waits for `page`, and the processors may `go` for it. Whether it is here.
+        fn asks(&mut self, page: u32, processor: bool, go: bool) -> bool {
+            {
                 let here = &self.pages[self.at];
                 match here.choose(page, i32::from(processor), processor) {
-                    Choice::Mine => return here.make(page).unwrap(),
-                    Choice::Wake => return,
-                    Choice::Take => here.take(page, here.me).unwrap(),
+                    Choice::Mine => here.make(page).unwrap(),
+                    Choice::Wake => {}
+                    Choice::Coming => return false,
+                    Choice::Take => {
+                        here.take(page, here.me).unwrap();
+                        return false;
+                    }
                     Choice::Bring { from, much, .. }
                         if processor
+                            && go
                             && from != DISK
                             && self.did > 2
                             && (much || here.full() == Some(from)) =>
                     {
                         self.cross(usize::from(from - HOME), Some(page));
+                        return false;
                     }
-                    Choice::Bring { from, run, new, .. } if self.at == 0 => {
+                    Choice::Bring { from, run, new, .. } if self.at == 0 && from == DISK => {
                         self.fetch(from, run, new, processor);
                         if self.pages[0].full() == Some(DISK) {
                             self.tidies();
                         }
+                        return false;
+                    }
+                    Choice::Bring { from, run, new, .. } if self.at == 0 => {
+                        here.asked(from, run, new);
+                        let contents = self.given(from, run, new);
+                        self.coming.push_back((from, run, processor, contents));
+                        return false;
                     }
                     Choice::Bring { run, new, .. } => {
                         let me = here.me;
@@ -1819,17 +1912,21 @@ mod tests {
                         }
                         let mut contents = Vec::new();
                         self.pages[0].give(me, run, &mut contents).unwrap();
-                        let here = &self.pages[self.at];
-                        if new {
-                            here.leave_to(page, HOME, HOME);
-                        }
-                        here.put(HOME, run, &contents, processor).unwrap();
+                        self.pages[self.at].asked(HOME, run, new);
+                        self.coming.push_back((HOME, run, processor, contents));
+                        return false;
                     }
                 }
             }
+            true
         }
 
         fn work(&mut self, page: u32, processor: bool) {
+            // Others wait for something, too, which comes while this one goes on.
+            while self.any(4) == 0 {
+                let other = self.any(u64::from(self.pages[0].total)) as u32;
+                self.asks(other, self.random >> 32 & 1 == 0, false);
+            }
             self.reach(page, processor);
             self.did += 1;
             let at = page as usize * PAGE;
@@ -1871,6 +1968,9 @@ mod tests {
         fn whole(&mut self) {
             if self.at != 0 {
                 self.cross(0, None);
+            }
+            while !self.coming.is_empty() {
+                self.comes();
             }
             for page in 0..self.pages[0].total {
                 let at = page as usize * PAGE;

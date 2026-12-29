@@ -304,6 +304,7 @@ impl Laid {
 fn attends(side: &Arc<Side>, line: &Arc<Line>, devices: &Arc<Devices>) -> anyhow::Result<()> {
     attend("portage-arrive", side, line, Side::arrives)?;
     attend("portage-give", side, line, Side::gives)?;
+    attend("portage-take", side, line, Side::takes)?;
     attend("portage-clock", side, line, clocks)?;
     let devices = devices.clone();
     attend("portage-touch", side, line, move |side, line| {

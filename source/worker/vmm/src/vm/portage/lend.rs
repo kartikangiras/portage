@@ -370,6 +370,7 @@ fn one(cross: TcpStream, listener: &TcpListener, most: u64, key: Key) -> anyhow:
     spawn("portage-leave", &side, |side| side.leaves())?;
     attend("portage-arrive", &side, &line, Side::arrives)?;
     attend("portage-give", &side, &line, Side::gives)?;
+    attend("portage-take", &side, &line, Side::takes)?;
     attend("portage-call", &side, &line, called)?;
     if let Some(log) = log {
         spawn("portage-due", &side, move |side| due(side, &log, behind))?;

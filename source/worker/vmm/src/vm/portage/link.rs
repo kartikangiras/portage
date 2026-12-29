@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 
 use super::keeper::{self, Contents, Piece};
-use super::pages::{self, Run};
+use super::pages::{self, PAGE, Run};
 use crate::proof::Key;
 
 /// What both servers' vmms speak: one of another build is refused as the machine starts.
-pub const SPOKEN: u32 = 5;
+pub const SPOKEN: u32 = 6;
 /// How long the lending server may take to answer as a machine starts, and one that was lost and is asked again.
 pub const PATIENCE: Duration = Duration::from_secs(60);
 pub const AGAIN: Duration = Duration::from_secs(4);
@@ -210,14 +210,31 @@ fn ask(kind: u32, run: Run) -> [u8; 16] {
     request
 }
 
-/// Asks for the pages of `run`, which come one after another.
-pub fn ask_for(mut with: &TcpStream, run: Run, new: bool, into: &mut [u8]) -> io::Result<()> {
-    with.write_all(&ask(if new { GIVE_NEW } else { GIVE }, run))?;
-    with.read_exact(into)
+/// Asks for the pages of `run`. They come in the order that they were asked for, each asking answered by itself.
+pub fn ask_for(mut with: &TcpStream, run: Run, new: bool) -> io::Result<()> {
+    with.write_all(&ask(if new { GIVE_NEW } else { GIVE }, run))
 }
 
-/// Has the other server have the pages of `piece` for its own, `both` when they stay here too; back once it has.
-pub fn give_away(mut with: &TcpStream, piece: &Piece, both: bool) -> io::Result<()> {
+/// Answers the next that was asked for with `contents`, whole pages; with none when it was to have pages, and does.
+pub fn answer(to: &TcpStream, contents: &[u8]) -> io::Result<()> {
+    let count = (contents.len() / PAGE) as u32;
+    let count = count.to_le_bytes();
+    write_all(to, &mut [IoSlice::new(&count), IoSlice::new(contents)])
+}
+
+/// The next answer: its pages, one after another, are at the start of `into`.
+pub fn answered(mut from: &TcpStream, into: &mut Contents) -> io::Result<usize> {
+    let mut count = [0; 4];
+    from.read_exact(&mut count)?;
+    let count = u32::from_le_bytes(count) as usize;
+    match into.get_mut(..count * PAGE) {
+        Some(into) => from.read_exact(into).map(|()| count),
+        None => Err(io::Error::other(format!("{count} pages came at once"))),
+    }
+}
+
+/// Has the other server have the pages of `piece` for its own, `both` when they stay here too: it says when it does.
+pub fn give_away(with: &TcpStream, piece: &Piece, both: bool) -> io::Result<()> {
     let count = piece.pages.len() as u32;
     let (first, step) = (0, 0);
     let kind = if both { HAVE_TOO } else { HAVE };
@@ -226,8 +243,7 @@ pub fn give_away(mut with: &TcpStream, piece: &Piece, both: bool) -> io::Result<
         head.extend_from_slice(&page.to_le_bytes());
     }
     let said = &mut [IoSlice::new(&head), IoSlice::new(&piece.contents)];
-    write_all(with, said)?;
-    with.read_exact(&mut [0; 1])
+    write_all(with, said)
 }
 
 /// The next that the other server asks.
@@ -258,11 +274,6 @@ pub fn asked(mut from: &TcpStream) -> anyhow::Result<Asked> {
         run.count
     );
     Ok(Asked::Give { run, new })
-}
-
-/// Says that it is done.
-pub fn done(mut to: &TcpStream) -> io::Result<()> {
-    to.write_all(&[1])
 }
 
 /// The connections between the two servers.
@@ -471,7 +482,6 @@ pub fn ahead(mut with: &TcpStream, asks: bool) -> anyhow::Result<(f64, f64)> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::pages::PAGE;
     use super::*;
 
     fn said() -> Out {
@@ -578,29 +588,32 @@ mod tests {
                 Asked::Give { run: heard, new } => assert_eq!((heard, new), (run, true)),
                 other => panic!("{other:?}"),
             }
-            (&other).write_all(&[7; 2 * PAGE]).unwrap();
+            answer(&other, &[7; 2 * PAGE]).unwrap();
             for sent in [false, true] {
                 let Asked::Have { piece, both } = asked(&other).unwrap() else {
                     panic!("something else");
                 };
                 assert_eq!((&piece.pages[..], piece.contents[5]), (&[3][..], 9));
                 assert_eq!(both, sent);
-                done(&other).unwrap();
+                answer(&other, &[]).unwrap();
             }
             assert!(asked(&other).is_err());
         });
-        let mut into = vec![0; 2 * PAGE];
-        ask_for(&one, run, true, &mut into).unwrap();
+        let mut into = Contents::new(2);
+        ask_for(&one, run, true).unwrap();
+        assert_eq!(answered(&one, &mut into).unwrap(), 2);
         assert!(into.iter().all(|byte| *byte == 7));
         let mut piece = Piece {
             pages: vec![3],
             contents: Contents::new(1),
         };
         piece.contents.fill(9);
-        give_away(&one, &piece, false).unwrap();
-        give_away(&one, &piece, true).unwrap();
+        for both in [false, true] {
+            give_away(&one, &piece, both).unwrap();
+            assert_eq!(answered(&one, &mut into).unwrap(), 0);
+        }
         let count = pages::MOST + 1;
-        let _ = ask_for(&one, Run { count, ..run }, false, &mut []);
+        let _ = ask_for(&one, Run { count, ..run }, false);
         hears.join().unwrap();
     }
 
