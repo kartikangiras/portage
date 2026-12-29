@@ -1,0 +1,14 @@
+virtax's worker counts the memory that is lent, and tells its monitors of it.
+
+diff --git a/worker/bin/src/work.rs b/worker/bin/src/work.rs
+index 6cd133fb1..5bfa16d06 100644
+--- a/worker/bin/src/work.rs
++++ b/worker/bin/src/work.rs
+@@ -7248,6 +7248,7 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
+                     })
+                     .collect(),
+                 memory: Some(memory_name(id)),
++                wide: None,
+                 files: Vec::new(),
+                 state: state.map(|saved| vmm::Saved {
+                     bytes: saved.0.clone(),
