@@ -721,30 +721,182 @@ index c04fe7756..148dc23ab 100644
          self.save_timed(&mut Vec::new())
      }
 diff --git a/worker/vmm/src/vm/serial.rs b/worker/vmm/src/vm/serial.rs
-index 89f731fcb..593ff4524 100644
+index 89f731fcb..db27f24f9 100644
 --- a/worker/vmm/src/vm/serial.rs
 +++ b/worker/vmm/src/vm/serial.rs
-@@ -276,6 +276,20 @@ impl Port {
+@@ -234,11 +234,73 @@ impl io::Write for Out {
+     }
+ }
+ 
+-pub struct Port(Serial<Raise, NoEvents, Out>);
++/// The port's output, held back for as long as it may turn out never to have been written.
++struct Later {
++    out: Out,
++    held: Option<Vec<u8>>,
++}
++
++impl io::Write for Later {
++    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
++        match &mut self.held {
++            Some(held) => held.write(bytes),
++            None => self.out.write(bytes),
++        }
++    }
++
++    fn flush(&mut self) -> io::Result<()> {
++        Ok(())
++    }
++}
++
++impl Later {
++    fn to(out: Output) -> Self {
++        Self {
++            out: Out(out),
++            held: None,
++        }
++    }
++}
++
++pub struct Port {
++    serial: Serial<Raise, NoEvents, Later>,
++    /// What the port was as its output was held back.
++    was: Option<SerialState>,
++}
+ 
+ impl Port {
+     pub fn new(interrupt: EventFd, out: Output) -> Self {
+-        Self(Serial::new(Raise(interrupt), Out(out)))
++        Self {
++            serial: Serial::new(Raise(interrupt), Later::to(out)),
++            was: None,
++        }
++    }
++
++    /// Holds back what the machine writes from now on, until it is known whether that happened ([`Port::release`]) or
++    /// not ([`Port::undo`]).
++    pub fn hold(&mut self) {
++        self.was.get_or_insert(self.serial.state());
++        self.serial.writer_mut().held.get_or_insert_default();
++    }
++
++    pub fn release(&mut self) {
++        self.was = None;
++        let later = self.serial.writer_mut();
++        if let Some(held) = later.held.take() {
++            let _ = io::Write::write(&mut later.out, &held);
++        }
++    }
++
++    /// Has the port be what it was as it was held.
++    pub fn undo(&mut self) -> anyhow::Result<()> {
++        let Some(was) = self.was.take() else {
++            return Ok(());
++        };
++        let interrupt = Raise(self.serial.interrupt_evt().0.try_clone()?);
++        let out = Later::to(self.serial.writer().out.0.clone());
++        self.serial = Serial::from_state(&was, interrupt, NoEvents, out)
++            .map_err(|error| anyhow::anyhow!("the serial port does not go back: {error:?}"))?;
++        Ok(())
+     }
+ 
+     pub fn restore(saved: &saved::Serial, interrupt: EventFd, out: Output) -> anyhow::Result<Self> {
+@@ -255,13 +317,13 @@ impl Port {
+             scratch: byte(saved.scratch)?,
+             in_buffer: saved.in_buffer.clone(),
+         };
+-        let serial = Serial::from_state(&state, Raise(interrupt), NoEvents, Out(out))
++        let serial = Serial::from_state(&state, Raise(interrupt), NoEvents, Later::to(out))
+             .map_err(|error| anyhow::anyhow!("the serial port cannot be restored: {error:?}"))?;
+-        Ok(Self(serial))
++        Ok(Self { serial, was: None })
+     }
+ 
+     pub fn save(&self) -> saved::Serial {
+-        let state = self.0.state();
++        let state = self.serial.state();
+         saved::Serial {
+             baud_divisor_low: u32::from(state.baud_divisor_low),
+             baud_divisor_high: u32::from(state.baud_divisor_high),
+@@ -276,8 +338,22 @@ impl Port {
          }
      }
  
 +    /// Whether the port raises no interrupt whatever is written to it: its driver polls it.
 +    pub fn quiet(&self) -> bool {
-+        self.0.state().interrupt_enable == 0
++        self.serial.state().interrupt_enable == 0
 +    }
 +
 +    /// Raises again the interrupt the port has for its driver, if any: one raised as the machine's processors left
 +    /// this server may not have reached them.
 +    pub fn nudge(&self) {
 +        const NONE: u8 = 1;
-+        if self.0.state().interrupt_identification & NONE == 0 {
-+            let _ = self.0.interrupt_evt().trigger();
++        if self.serial.state().interrupt_identification & NONE == 0 {
++            let _ = self.serial.interrupt_evt().trigger();
 +        }
 +    }
 +
      pub fn type_in(&mut self, bytes: &[u8]) -> usize {
-         match self.0.enqueue_raw_bytes(bytes) {
+-        match self.0.enqueue_raw_bytes(bytes) {
++        match self.serial.enqueue_raw_bytes(bytes) {
              Ok(taken) => taken,
+             Err(error) => {
+                 tracing::debug!(?error, "the serial port takes no more for now");
+@@ -290,13 +366,13 @@ impl Port {
+ impl Device for Port {
+     fn read(&mut self, offset: u64, data: &mut [u8]) {
+         if let (Some(byte), Ok(offset)) = (data.first_mut(), u8::try_from(offset)) {
+-            *byte = self.0.read(offset);
++            *byte = self.serial.read(offset);
+         }
+     }
+ 
+     fn write(&mut self, offset: u64, data: &[u8]) {
+         if let (Some(byte), Ok(offset)) = (data.first(), u8::try_from(offset))
+-            && let Err(error) = self.0.write(offset, *byte)
++            && let Err(error) = self.serial.write(offset, *byte)
+         {
+             tracing::debug!(?error, "the serial port refused a write");
+         }
+@@ -359,6 +435,39 @@ mod tests {
+         assert_eq!(written.shared.dropped.load(Ordering::Relaxed), 0);
+     }
+ 
++    #[tokio::test]
++    async fn what_was_written_and_did_not_happen_is_never_read() {
++        let (output, mut written) = output();
++        let mut port = Port::new(EventFd::new(0).unwrap(), output);
++        let write = |port: &mut Port, bytes: &[u8]| {
++            for byte in bytes {
++                port.write(0, &[*byte]);
++            }
++        };
++        write(&mut port, b"one ");
++        port.hold();
++        write(&mut port, b"two ");
++        port.write(7, &[9]);
++        port.undo().unwrap();
++        let scratch = |port: &mut Port| {
++            let mut byte = [0];
++            port.read(7, &mut byte);
++            byte[0]
++        };
++        assert_eq!(scratch(&mut port), 0);
++        port.hold();
++        write(&mut port, b"three ");
++        port.write(7, &[9]);
++        assert_eq!(written.recv().await.unwrap(), b"one ");
++        port.release();
++        port.undo().unwrap();
++        write(&mut port, b"four");
++        assert_eq!(scratch(&mut port), 9);
++        drop(port);
++        assert_eq!(written.recv().await.unwrap(), b"three four");
++        assert!(written.recv().await.is_none());
++    }
++
+     #[test]
+     fn what_a_console_reader_missed_is_said_at_most_once_a_second_and_as_it_ends() {
+         let (output, _written) = output();
 diff --git a/worker/vmm/src/vm/untouched_tests.rs b/worker/vmm/src/vm/untouched_tests.rs
 index 26043ff9d..be8b34577 100644
 --- a/worker/vmm/src/vm/untouched_tests.rs
