@@ -11,6 +11,7 @@ what a server is here.
 """
 
 import argparse
+import math
 import random
 import re
 import subprocess
@@ -85,23 +86,38 @@ def lose(asked):
         machine.end()
 
 
-def report(machine, lost, told):
-    """Prints how often each kind of loss was, and how long the machine stood still when its processors were there."""
-    kinds = ", ".join(f"{sum(kind == one for _, _, one in lost)} {kind}" for kind in LOSSES)
-    print(f"  losses     {len(lost)}: {kinds}")
+def went_on(machine, lost):
+    """What became of each loss: when it was, which server and how, whether the machine's processors were there, and after how
+    long the machine went on without that server. The last two are None where the server was back before it was given up."""
     noticed = []
     for line in machine.lines("trace-1"):
         if words := re.match(r"([\d.]+) lost (\d+) there=(\w+) took_ms=([\d.]+)", line):
             noticed.append((float(words[1]), int(words[2]), words[3] == "true", float(words[4]) / 1e3))
-    print(f"             {sum(there for *_, there, _ in noticed)} of them as the machine's processors were there")
+    each = []
+    for which, (at, number, kind) in enumerate(lost):
+        until = next((loss[0] for loss in lost[which + 1 :] if loss[1] == number), math.inf)
+        there, after = next(((there, when + took - at) for when, server, there, took in noticed
+                             if server == number and at <= when < until), (None, None))
+        each.append((at - lost[0][0], number, kind, there, after))
+    return each
+
+
+def report(machine, lost, told):
+    """Prints how often each kind of loss was, and how long the machine stood still when its processors were there. Each loss is
+    a line of losses.csv, too."""
+    each = went_on(machine, lost)
+    with open(machine.logs / "losses.csv", "w") as into:
+        print("second,server,how,processors_there,went_on_after_s", file=into)
+        for at, number, kind, there, after in each:
+            said = ("", "") if there is None else ("yes" if there else "no", f"{after:.3f}")
+            print(f"{at:.1f},{number},{kind},{','.join(said)}", file=into)
+    kinds = ", ".join(f"{sum(kind == one[2] for one in each)} {kind}" for kind in LOSSES)
+    print(f"  losses     {len(each)}: {kinds}")
+    print(f"             {sum(one[3] is True for one in each)} of them as the machine's processors were there, "
+          f"and {sum(one[3] is None for one in each)} so short that nothing had to be given up")
     for quick, name in ((True, "a killed program"), (False, "a silent server")):
-        stood = []
-        for at, number, there, took in noticed:
-            before = [loss for loss in lost if loss[0] <= at and loss[1] == number]
-            if there and before and (before[-1][2] == "killed") == quick:
-                stood.append(at + took - before[-1][0])
+        stood = sorted(after for _, _, kind, there, after in each if there and (kind == "killed") == quick)
         if stood:
-            stood.sort()
             print(f"  went on    {stood[len(stood) // 2]:.2f} s after {name} at most half of the time, "
                   f"{stood[-1]:.2f} s at the latest")
     print(f"  outside    the slowest answer took {told['slowest'] / 1e3:.1f} s")
