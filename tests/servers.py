@@ -103,12 +103,14 @@ def numbers(line):
 class Machine:
     """One virtax machine, on a server of its own or on that and others, `lent` MiB on each of those.
 
-    `memory` is what each server has for it, `home` what its own holds of it at most. `part` tells several of them on one
-    host from each other, each on its share of the host's processors: it is (which, of how many)."""
+    `memory` is what each server has for it, `home` what its own holds of it at most, `most` how large it may grow. `part`
+    tells several of them on one host from each other, each on its share of the host's processors: it is (which, of how
+    many)."""
 
-    def __init__(self, size, memory, home, lent, cpus=2, part=(0, 1)):
+    def __init__(self, size, memory, home, lent, cpus=2, part=(0, 1), most=None):
         which, parts = part
         self.size, self.home, self.lent, self.cpus = size, home, lent, cpus
+        self.most = most or size
         self.logs = BUILT / ("last-run" if parts == 1 else f"last-run-{which}")
         shutil.rmtree(self.logs, ignore_errors=True)
         self.logs.mkdir()
@@ -159,8 +161,15 @@ class Machine:
             VIRTAX_PORTAGE_TRACE=str(self.logs / "trace-1"),
         )
         words = [f"address={MACHINE}", f"fill={fill}", f"seconds={seconds}"]
-        given = [self.logs / "orders.sock", BUILT / "bzImage", self.disk, "tap0", MACHINE, self.cpus, self.size]
+        size = f"{self.size}-{self.most}"
+        given = [self.logs / "orders.sock", BUILT / "bzImage", self.disk, "tap0", MACHINE, self.cpus, size]
         self.runs = one.start([BUILT / "portage-try", *given, seconds + 60, *words], "machine.txt", **spread)
+
+    def grow(self, mib):
+        """Has it have so many MiB while it runs; what the monitor answers."""
+        command = [BUILT / "portage-try", "grow", self.logs / "orders.sock", mib]
+        self.servers[0].start(command, "grow.txt").wait()
+        return (self.last("grow.txt") or "").removeprefix("portage-try: ")
 
     def ask(self, seconds):
         """Has its server send it requests over one connection, and check the answers."""

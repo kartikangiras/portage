@@ -27,7 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { PAGE = 4096, WORDS = PAGE / 8, SCATTERED = 2048, BLOCK = 1 << 20, BLOCKS = 4, FILES = 4 };
+enum { PAGE = 4096, WORDS = PAGE / 8, SCATTERED = 2048, BLOCK = 1 << 20, BLOCKS = 4, FILES = 4, SPARE = 64 };
 
 /* What each kind of thing starts its numbers from, so that none is taken for another. */
 #define OF_REQUEST (3ull << 40)
@@ -98,6 +98,23 @@ static uint64_t seed_of(uint64_t page, uint64_t round)
     return page + (round << 32);
 }
 
+/* Waits while the machine has less than SPARE MiB of memory left: one that is given more as it runs goes on then. */
+static void waits_for_memory(void)
+{
+    for (; !OVER; usleep(50000)) {
+        FILE *says = fopen("/proc/meminfo", "r");
+        char line[128];
+        unsigned long left = ~0ul;
+        while (says && fgets(line, sizeof line, says))
+            if (sscanf(line, "MemAvailable: %lu", &left) == 1)
+                break;
+        if (says)
+            fclose(says);
+        if (left / 1024 >= SPARE)
+            return;
+    }
+}
+
 static void *works_on_memory(void *argument)
 {
     uint64_t id = (uintptr_t)argument, round = 0;
@@ -105,6 +122,8 @@ static void *works_on_memory(void *argument)
     uint64_t end = from, page = from;
 
     for (; end < to && !OVER; end++) {
+        if (end % 1024 == 0)
+            waits_for_memory();
         fill((uint64_t *)(memory.at + end * PAGE), WORDS, seed_of(end, 0));
         ADD(filled, PAGE);
     }
