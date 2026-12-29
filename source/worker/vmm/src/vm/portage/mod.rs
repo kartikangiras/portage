@@ -11,6 +11,7 @@
 
 pub mod carried;
 pub mod hunger;
+pub mod keeper;
 pub mod lend;
 pub mod link;
 pub mod pages;
