@@ -1,19 +1,22 @@
 virtax's installer takes the line in the cluster file that has a worker lend.
 
 diff --git a/installer/cluster.example.toml b/installer/cluster.example.toml
-index 4c22a1e2a..76c800b5c 100644
+index 4c22a1e2a..a04838c63 100644
 --- a/installer/cluster.example.toml
 +++ b/installer/cluster.example.toml
-@@ -348,6 +348,13 @@ spare = 2
+@@ -348,6 +348,16 @@ spare = 2
  #   - "each" (default): a connection of its own for each call.
  #   - "shared": every call on one connection.
  # move_connections = "each"
 +# Optional: lend some of this worker's memory to another worker (x86-64 only). A
 +# machine that does not fit into what that worker has left then lives on both, its
-+# processors on one of the two at a time. This worker offers its own machines less by
-+# as much, and the other one offers its machines more. The two prove to each other, on
-+# port 7404, that they know the cluster's node key. What they say there is not encrypted,
-+# as with a machine that moves: they need a network that nobody else listens on.
++# processors on one of them at a time. Several workers can lend to the same one. This
++# worker offers its own machines less by as much, and the other one offers its machines
++# more. That one has what the others hold on its disk once more (in
++# /var/lib/virtax/worker/lent, when there is room for it), so that its machine goes on
++# when a worker that lends is lost. They prove to each other, on port 7404, that they
++# know the cluster's node key. What they say there is not encrypted, as with a machine
++# that moves: they need a network that nobody else listens on.
 +# lend = { to = "worker-0", memory = "16GiB" }
  # Optional: how a moving machine's memory is read: "mapping" (default) or "module"
  # (default, and the only choice, with put_away).
@@ -32,7 +35,7 @@ index dc663f688..ce56dbf01 100644
  }
  
 diff --git a/installer/src/render.rs b/installer/src/render.rs
-index f19c58a6a..817e1af46 100644
+index f19c58a6a..b91dc9012 100644
 --- a/installer/src/render.rs
 +++ b/installer/src/render.rs
 @@ -1,4 +1,5 @@
@@ -80,7 +83,7 @@ index f19c58a6a..817e1af46 100644
 +        .as_ref()
 +        .map(|lending| ("--lend", node.listen_ip(), lending.memory));
 +    let borrows = spec
-+        .lender_of(node)
++        .lenders_of(node)
 +        .map(|(lender, memory)| ("--borrow", IpAddr::V4(lender.at), memory));
 +    for (flag, at, memory) in lends.into_iter().chain(borrows) {
 +        args.push(flag.to_owned());
@@ -94,7 +97,7 @@ index f19c58a6a..817e1af46 100644
          args.extend(crate::one_host::WORKER_FLAGS.map(str::to_owned));
      }
 diff --git a/installer/src/spec.rs b/installer/src/spec.rs
-index 8f9a3edc5..f98f48f79 100644
+index 8f9a3edc5..baf4e44ee 100644
 --- a/installer/src/spec.rs
 +++ b/installer/src/spec.rs
 @@ -297,6 +297,17 @@ impl ControlNode {
@@ -125,22 +128,20 @@ index 8f9a3edc5..f98f48f79 100644
      /// Optional directory for OCI image conversion scratch files (`--scratch`)
      pub scratch: Option<String>,
      /// Optional directory for VMM assets cache (`--vmm-assets`)
-@@ -678,7 +692,49 @@ impl ClusterSpec {
+@@ -678,7 +692,41 @@ impl ClusterSpec {
          Ok(spec)
      }
  
-+    /// The worker that lends to `node`, and how much.
-+    pub fn lender_of(&self, node: &WorkerNode) -> Option<(&WorkerNode, Size)> {
-+        self.worker.iter().find_map(|worker| {
++    /// The workers that lend to `node`, and how much each does.
++    pub fn lenders_of(&self, node: &WorkerNode) -> impl Iterator<Item = (&WorkerNode, Size)> {
++        self.worker.iter().filter_map(move |worker| {
 +            let lending = worker.lend.as_ref()?;
 +            (lending.to == node.name).then_some((worker, lending.memory))
 +        })
 +    }
 +
-+    /// Each worker lends to one other at most, or borrows from one, and not both: a machine lives on
-+    /// two servers, no more.
++    /// Each worker lends to one other at most, or borrows from others, and not both.
 +    fn check_lending(&self) -> Result<()> {
-+        let mut lent_to = BTreeMap::new();
 +        for node in &self.worker {
 +            let Some(Lending { to, memory }) = &node.lend else {
 +                continue;
@@ -154,13 +155,7 @@ index 8f9a3edc5..f98f48f79 100644
 +            if memory.0 < 1 << 20 {
 +                bail!("worker '{}' lend.memory must be at least 1MiB", node.name);
 +            }
-+            if let Some(other) = lent_to.insert(to, &node.name) {
-+                bail!(
-+                    "workers '{other}' and '{}' both lend to '{to}': a machine lives on two servers at most",
-+                    node.name
-+                );
-+            }
-+            if self.lender_of(node).is_some() {
++            if self.lenders_of(node).next().is_some() {
 +                bail!(
 +                    "worker '{}' lends to '{to}' and borrows itself: it can do one of the two",
 +                    node.name
@@ -176,19 +171,19 @@ index 8f9a3edc5..f98f48f79 100644
          if !(url.starts_with("https://") || url.starts_with("http://")) {
              bail!(
 diff --git a/installer/src/tests.rs b/installer/src/tests.rs
-index 45acec7f8..74be51a9f 100644
+index 45acec7f8..bcc36b42a 100644
 --- a/installer/src/tests.rs
 +++ b/installer/src/tests.rs
-@@ -975,6 +975,70 @@ size = "32GiB"
+@@ -975,6 +975,72 @@ size = "32GiB"
      assert_eq!(config.own.longest(), 8);
  }
  
 +/// A worker that lends says so once in the cluster file, and both are told by their own flags: the
-+/// lender where it listens, the borrower where it finds the lender. One that lends to none that is
-+/// there, or borrows as well, is refused by name.
++/// lender where it listens, the borrower where it finds each that lends to it. One that lends to none
++/// that is there, or borrows as well, is refused by name.
 +#[test]
 +fn a_worker_that_lends_is_known_to_the_one_that_borrows() {
-+    let spec = |zero: &str, one: &str| {
++    let spec = |lends: &[&str]| {
 +        let worker = |n: u8, more: &str| {
 +            format!(
 +                r#"
@@ -218,18 +213,20 @@ index 45acec7f8..74be51a9f 100644
 +ssh = "ubuntu@10.0.0.1"
 +at = "10.0.0.1"
 +"#;
-+        ClusterSpec::parse(&format!("{shared}{}{}", worker(0, zero), worker(1, one)))
++        let workers = (0..).zip(lends).map(|(n, more)| worker(n, more));
++        ClusterSpec::parse(&format!("{shared}{}", workers.collect::<String>()))
 +    };
 +    let lend =
 +        |to: &str, memory: &str| format!("lend = {{ to = \"{to}\", memory = \"{memory}\" }}");
-+    let parsed = spec("", &lend("worker-0", "16GiB")).expect("a spec");
++    let (much, less) = (lend("worker-0", "16GiB"), lend("worker-0", "8GiB"));
++    let parsed = spec(&["", &much, &less]).expect("a spec");
 +    let temp = TempDir::new().expect("temp dir");
 +    let state = ClusterState::load_or_init(temp.path(), true).expect("init state");
 +    let rendered = render_all(&parsed, &state).expect("render cluster");
 +    let env = |n: usize| rendered.workers[n].worker_env.as_str();
 +    assert_eq!(
 +        env(0),
-+        "VIRTAX_WORKER_ARGS=\"--borrow 10.0.0.11:7404,16384\"\n"
++        "VIRTAX_WORKER_ARGS=\"--borrow 10.0.0.11:7404,16384 --borrow 10.0.0.12:7404,8192\"\n"
 +    );
 +    assert_eq!(env(1), "VIRTAX_WORKER_ARGS=\"--lend 0.0.0.0:7404,16384\"\n");
 +    for (zero, one, why) in [
@@ -242,7 +239,7 @@ index 45acec7f8..74be51a9f 100644
 +            "borrows itself",
 +        ),
 +    ] {
-+        let refused = format!("{:#}", spec(&zero, &one).expect_err("a wrong spec"));
++        let refused = format!("{:#}", spec(&[&zero, &one]).expect_err("a wrong spec"));
 +        assert!(refused.contains(why), "{refused}");
 +    }
 +}
