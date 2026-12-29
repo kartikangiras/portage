@@ -152,9 +152,9 @@ pub trait Beside: Send + Sync {
 #[derive(Clone, Copy)]
 struct Asking {
     run: Run,
-    /// When, and whether a processor waits for the first of them.
+    /// When, and the thread of the processor that waits for the first of them, if one does.
     began: f64,
-    processor: bool,
+    thread: Option<i32>,
 }
 
 /// What the other server of a line still owes this one: an answer to everything that it was asked, one after another.
@@ -496,14 +496,15 @@ impl Side {
                     let processors = self.processors.vcpus().len();
                     let mut hunger = lock(&self.hunger);
                     hunger.asks(fault.thread, from, much);
-                    hunger.go(began, from, processors, cost) || self.pages.full() == Some(from)
+                    hunger.go(began, self.me, from, processors, cost)
+                        || self.pages.full() == Some(from)
                 };
                 if goes {
                     stuck.push_back((fault, began));
                     self.ask_to_go(Why::Page(fault.page));
                     return Ok(());
                 }
-                self.bring(from, run, new, processor)?;
+                self.bring(from, run, new, processor.then_some(fault.thread))?;
                 self.is_full();
             }
         }
@@ -539,7 +540,7 @@ impl Side {
                 Choice::Coming => {}
                 Choice::Take => self.pages.take(fault.page, self.me)?,
                 Choice::Bring { from, run, new, .. } => {
-                    self.bring(from, run, new, true)?;
+                    self.bring(from, run, new, Some(fault.thread))?;
                 }
             }
             // Asked for again if the server that has it was lost just now.
@@ -548,22 +549,18 @@ impl Side {
         Ok(())
     }
 
-    /// Has the pages of `run`, which are `from`'s, here too, for a processor or a device that waits for the first, or for
-    /// another server; `new` when their chunk belonged to nobody. The disk's are here once this is back. Those of another
-    /// server come as it gives them, while others are asked for: this is the answer that they will come with.
+    /// Has the pages of `run`, which are `from`'s, here too, for the processor of `thread`, for a device or for another
+    /// server; `new` when their chunk belonged to nobody. The disk's are here once this is back. Those of another server
+    /// come as it gives them, while others are asked for: this is the answer that they will come with.
     fn bring(
         &self,
         from: Place,
         run: Run,
         new: bool,
-        processor: bool,
+        thread: Option<i32>,
     ) -> Result<Option<(Arc<Line>, u64)>, Trouble> {
         let began = now();
-        let asking = Asking {
-            run,
-            began,
-            processor,
-        };
+        let asking = Asking { run, began, thread };
         if from == DISK {
             let keeper = self.keeper.as_ref().context("nothing is kept here")?;
             let contents = keeper.read(run)?;
@@ -592,7 +589,7 @@ impl Side {
                 let Some((from, run, new)) = which() else {
                     return Ok(());
                 };
-                self.bring(from, run, new, false)
+                self.bring(from, run, new, None)
             };
             let brought = asked.and_then(|asked| match asked {
                 Some((line, answer)) => line.answered(answer),
@@ -605,11 +602,8 @@ impl Side {
     }
 
     fn put(&self, from: Place, asking: Asking, contents: &[u8]) -> anyhow::Result<()> {
-        let Asking {
-            run,
-            began,
-            processor,
-        } = asking;
+        let Asking { run, began, thread } = asking;
+        let processor = thread.is_some();
         self.pages
             .put(from, run, contents, processor)
             .with_context(|| format!("cannot put the pages {run:?} here"))?;
@@ -656,8 +650,8 @@ impl Side {
             Some(Some(asking)) if asking.run.count as usize == pages => {
                 self.put(line.with, asking, &contents[..pages * PAGE])?;
                 count(&self.counts.moved, (pages * PAGE) as u64);
-                if asking.processor {
-                    lock(&self.hunger).waited(asking.began, now());
+                if let Some(thread) = asking.thread {
+                    lock(&self.hunger).waited(thread, asking.began, now());
                 }
             }
             Some(None) if pages == 0 => {}
