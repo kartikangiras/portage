@@ -4,6 +4,8 @@
  *   check run MIB SECONDS PORT DIRECTORY     inside the machine
  *   check ask ADDRESS PORT SECONDS           on its server, outside of the machine
  *
+ * Both stop once the time is over, or earlier when `ask` is told to (SIGTERM): it has the machine come to its end then.
+ *
  * `run` works on the machine's memory, disk and network at the same time, and checks every byte that it wrote. What a
  * page holds follows from its number and from how often it was written, so a page that is old, torn or another one's
  * is found out. `ask` sends requests of all lengths and checks every byte of the answers.
@@ -14,6 +16,7 @@
 #include <fcntl.h>
 #include <netinet/tcp.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -34,7 +37,7 @@ enum { PAGE = 4096, WORDS = PAGE / 8, SCATTERED = 2048, BLOCK = 1 << 20, BLOCKS 
 static struct {
     uint64_t filled, checked, scattered, disk, network, rounds, wrong; /* bytes, but for the rounds */
 } did;
-static bool stop;
+static bool stop, told;
 
 #define ADD(what, much) __atomic_add_fetch(&did.what, (much), __ATOMIC_RELAXED)
 #define READ(what) __atomic_load_n(&did.what, __ATOMIC_RELAXED)
@@ -206,7 +209,8 @@ static void *works_on_disk(void *argument)
     return NULL;
 }
 
-/* ---- Network: a request says how long it is and what its bytes follow from; the answer is as long. ---- */
+/* ---- Network: a request says how long it is and what its bytes follow from; the answer is as long. One without any
+ * bytes asks the machine to come to its end. ---- */
 
 struct head {
     uint32_t bytes, seed;
@@ -244,6 +248,8 @@ static void *answers(void *argument)
 
     setsockopt(with, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof yes);
     while (receives(with, &head, sizeof head) && head.bytes <= BLOCK && receives(with, at, head.bytes)) {
+        if (head.bytes == 0)
+            __atomic_store_n(&told, true, __ATOMIC_RELAXED);
         wrong(at, head.bytes / 8, OF_REQUEST + head.seed, "request", number++);
         fill(at, head.bytes / 8, OF_ANSWER + head.seed);
         if (!sends(with, at, head.bytes))
@@ -292,7 +298,7 @@ static int run(uint64_t mib, double seconds, int port, char *directory)
     pthread_create(&all_over, NULL, works_all_over, NULL);
     pthread_create(&on_disk, NULL, works_on_disk, directory);
 
-    for (double passed = 0; passed < seconds;) {
+    for (double passed = 0; passed < seconds && !__atomic_load_n(&told, __ATOMIC_RELAXED);) {
         usleep(100000);
         passed = now() - began;
         if (passed - said >= 1) {
@@ -337,6 +343,12 @@ static int by_length(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
+static void is_told(int signal)
+{
+    (void)signal;
+    __atomic_store_n(&told, true, __ATOMIC_RELAXED);
+}
+
 static int ask(const char *address, int port, double seconds)
 {
     enum { MOST = 1 << 16 };
@@ -346,7 +358,8 @@ static int ask(const char *address, int port, double seconds)
     uint64_t random = 1234567, answered = 0, broken = 0;
     int with = -1;
 
-    while (now() < end) {
+    signal(SIGTERM, is_told);
+    while (now() < end && !__atomic_load_n(&told, __ATOMIC_RELAXED)) {
         if (with < 0 && (with = connects(address, port)) < 0) {
             usleep(300000);
             continue;
@@ -367,9 +380,12 @@ static int ask(const char *address, int port, double seconds)
         took[answered++ % MOST] = now() - began;
         usleep(200000);
     }
-    qsort(took, answered < MOST ? answered : MOST, sizeof *took, by_length);
-    printf("ask: the end, answers %lu, broken connections %lu, half within %.1f ms, wrong bytes %lu\n", answered, broken,
-           answered ? took[(answered < MOST ? answered : MOST) / 2] * 1e3 : 0, READ(wrong));
+    if (__atomic_load_n(&told, __ATOMIC_RELAXED) && with >= 0)
+        sends(with, &(struct head){ .bytes = 0 }, sizeof(struct head));
+    uint64_t kept = answered < MOST ? answered : MOST;
+    qsort(took, kept, sizeof *took, by_length);
+    printf("ask: the end, answers %lu, broken connections %lu, half within %.1f ms, slowest %.0f ms, wrong bytes %lu\n",
+           answered, broken, kept ? took[kept / 2] * 1e3 : 0, kept ? took[kept - 1] * 1e3 : 0, READ(wrong));
     return READ(wrong) != 0;
 }
 

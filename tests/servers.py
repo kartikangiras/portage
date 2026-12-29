@@ -1,0 +1,238 @@
+"""Servers made of parts of this host, and a virtax machine that lives on them.
+
+A server is a control group here, with some of the host's processors and a limit on its memory, and a network namespace of its
+own. A cable (a veth pair) joins each server that lends to the machine's home, and their monitors talk over it by TCP as they
+do between hosts. Everything this makes is taken away again at the end; what the programs said stays in .built/last-run/.
+"""
+
+import json
+import os
+import pathlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+BUILT = pathlib.Path(__file__).resolve().parent / ".built"
+GROUPS = pathlib.Path("/sys/fs/cgroup")
+MACHINE, TAP = "10.77.0.2", "10.77.0.1"
+
+
+def ip(*words):
+    subprocess.run(["ip", *words], check=True)
+
+
+def now():
+    """The clock that the monitors write down their times by."""
+    return time.clock_gettime(time.CLOCK_MONOTONIC_RAW)
+
+
+def ready():
+    """Ends the program if this host is not what it takes."""
+    if os.geteuid() != 0:
+        sys.exit("this makes control groups and network namespaces: start it with sudo")
+    if not os.path.exists("/dev/kvm"):
+        sys.exit("this host has no /dev/kvm")
+    if not (BUILT / "disk.img").exists():
+        sys.exit("run ./build.sh first")
+    if (os.cpu_count() or 1) < 2:
+        sys.exit("this host has one processor, and each server needs one")
+    (GROUPS / "cgroup.subtree_control").write_text("+memory +cpuset")
+
+
+class Server:
+    """A part of this host that stands for a server."""
+
+    def __init__(self, name, processors, memory, logs):
+        self.name, self.logs = name, logs
+        self.group = GROUPS / name
+        self.end()
+        self.group.mkdir()
+        (self.group / "cpuset.cpus").write_text(processors)
+        (self.group / "memory.max").write_text(f"{memory}M")
+        if (self.group / "memory.swap.max").exists():
+            (self.group / "memory.swap.max").write_text("0")
+        ip("netns", "add", self.name)
+        ip("-n", self.name, "link", "set", "lo", "up")
+
+    def start(self, command, log, **environment):
+        def enter():
+            (self.group / "cgroup.procs").write_text(str(os.getpid()))
+
+        with open(self.logs / log, "ab") as into:
+            return subprocess.Popen(
+                ["ip", "netns", "exec", self.name, *map(str, command)],
+                stdin=subprocess.DEVNULL,
+                stdout=into,
+                stderr=subprocess.STDOUT,
+                env={**os.environ, "VIRTAX_LOG": "info", **environment},
+                preexec_fn=enter,
+            )
+
+    def killed(self):
+        """Whether Linux killed something here because the server's memory was used up."""
+        return int(re.search(r"^oom_kill (\d+)", (self.group / "memory.events").read_text(), re.M)[1]) > 0
+
+    def most(self):
+        """The most memory that was used here, in MiB."""
+        return int((self.group / "memory.peak").read_text()) >> 20
+
+    def freeze(self, frozen):
+        (self.group / "cgroup.freeze").write_text("1" if frozen else "0")
+
+    def end(self):
+        if self.group.exists():
+            (self.group / "cgroup.kill").write_text("1")
+            for _ in range(100):
+                try:
+                    self.group.rmdir()
+                    break
+                except OSError:
+                    time.sleep(0.05)
+        if (pathlib.Path("/run/netns") / self.name).exists():
+            ip("netns", "del", self.name)
+
+
+def numbers(line):
+    """What a line of `check` says, such as {"filled": 1300, "wrong bytes": 0}."""
+    return {what.strip(): int(number) for what, number in re.findall(r"([a-z ]+?) (\d+)(?=[ ,]|$)", line)}
+
+
+class Machine:
+    """One virtax machine, on a server of its own or on that and others, `lent` MiB on each of those.
+
+    `memory` is what each server has for it, `home` what its own holds of it at most. `part` tells several of them on one
+    host from each other, each on its share of the host's processors: it is (which, of how many)."""
+
+    def __init__(self, size, memory, home, lent, cpus=2, part=(0, 1)):
+        which, parts = part
+        self.size, self.home, self.lent, self.cpus = size, home, lent, cpus
+        self.logs = BUILT / ("last-run" if parts == 1 else f"last-run-{which}")
+        shutil.rmtree(self.logs, ignore_errors=True)
+        self.logs.mkdir()
+        self.servers, self.lends = [], {}
+        mine = os.cpu_count() // parts
+        each = max(1, mine // max(2, len(lent) + 1))
+        for number in range(max(2, len(lent) + 1)):
+            first = which * mine + number * each
+            name = f"portage-{which}-{number + 1}"
+            self.servers.append(Server(name, f"{first}-{first + each - 1}", memory, self.logs))
+        home_server = self.servers[0]
+        for number, server in enumerate(self.servers[1:], 2):
+            cable = f"cable{number}"
+            ends = ["netns", home_server.name, "type", "veth", "peer", "name", "cable", "netns", server.name]
+            ip("link", "add", cable, *ends)
+            for at, name, last in ((home_server, cable, 1), (server, "cable", 2)):
+                ip("-n", at.name, "addr", "add", f"10.9.{number}.{last}/24", "dev", name)
+                ip("-n", at.name, "link", "set", name, "up")
+        ip("-n", home_server.name, "tuntap", "add", "tap0", "mode", "tap", "multi_queue", "vnet_hdr")
+        ip("-n", home_server.name, "addr", "add", f"{TAP}/24", "dev", "tap0")
+        ip("-n", home_server.name, "link", "set", "tap0", "up")
+        self.disk = self.logs / "disk.img"
+        subprocess.run(["cp", "--sparse=always", BUILT / "disk.img", self.disk], check=True)
+
+    def lend(self, number):
+        """Has the server of that number, 2 or more, lend."""
+        command = [BUILT / "virtax-vmm", "--lend", f"10.9.{number}.2:7700", "--lend-mib", self.lent[number - 2]]
+        trace = str(self.logs / f"trace-{number}")
+        server = self.servers[number - 1]
+        self.lends[number] = server.start(command, f"lender-{number}.txt", VIRTAX_PORTAGE_TRACE=trace)
+
+    def cable(self, number, plugged):
+        ip("-n", self.servers[number - 1].name, "link", "set", "cable", "up" if plugged else "down")
+
+    def start(self, fill, seconds):
+        """Starts it with a program in it that works on `fill` MiB of its memory, and for so long on everything."""
+        for number in range(2, len(self.lent) + 2):
+            self.lend(number)
+        time.sleep(0.5)
+        one, spread = self.servers[0], {}
+        if self.lent:
+            lends = [f"10.9.{number}.2:7700,{mib}" for number, mib in enumerate(self.lent, 2)]
+            spread = {"VIRTAX_PORTAGE": " ".join([str(self.home), *lends]), "VIRTAX_PORTAGE_KEEP": str(self.logs)}
+        self.monitor = one.start(
+            [BUILT / "virtax-vmm", "--orders", self.logs / "orders.sock", "--assets", self.logs / "assets"],
+            "monitor.txt",
+            VIRTAX_PORTAGE_SAID=str(self.logs / "said"),
+            VIRTAX_PORTAGE_TRACE=str(self.logs / "trace-1"),
+        )
+        words = [f"address={MACHINE}", f"fill={fill}", f"seconds={seconds}"]
+        given = [self.logs / "orders.sock", BUILT / "bzImage", self.disk, "tap0", MACHINE, self.cpus, self.size]
+        self.runs = one.start([BUILT / "portage-try", *given, seconds + 60, *words], "machine.txt", **spread)
+
+    def ask(self, seconds):
+        """Has its server send it requests over one connection, and check the answers."""
+        self.asks = self.servers[0].start([BUILT / "check", "ask", MACHINE, 7000, seconds], "ask.txt")
+
+    def finish(self):
+        """Has it come to its end before its time is over."""
+        self.asks.send_signal(signal.SIGTERM)
+
+    def lines(self, name):
+        path = self.logs / name
+        return path.read_text(errors="replace").splitlines() if path.exists() else []
+
+    def last(self, name):
+        """The last whole line of a file that is written to."""
+        path = self.logs / name
+        if not path.exists():
+            return None
+        with open(path, "rb") as file:
+            file.seek(max(0, path.stat().st_size - 4000))
+            whole = file.read().split(b"\n")[:-1]
+        return whole[-1].decode(errors="replace") if whole else None
+
+    def said(self):
+        """What its monitor said last of where it lies."""
+        line = self.last("said")
+        return json.loads(line) if line else None
+
+    def crossings(self):
+        """How long each crossing took, in ms, from the processors' stop on one server to their start on the other. All
+        servers have this host's clock, so what each wrote down can be laid side by side."""
+        took, left = [], {}
+        words = []
+        for number in range(1, len(self.lent) + 2):
+            for line in self.lines(f"trace-{number}"):
+                words.append((float(line.split(maxsplit=1)[0]), number, line))
+        for at, number, line in sorted(words):
+            what = line.split()[1]
+            if what == "leave":
+                left[number, int(re.search(r" to=(\d+)", line)[1])] = at
+            elif what == "arrive":
+                began = left.pop((int(re.search(r" from=(\d+)", line)[1]), number), None)
+                parts = {name: float(ms) for name, ms in re.findall(r"(\w+)_ms=([\d.]+)", line)}
+                if began:
+                    took.append((at - began) * 1e3 + parts["pages"] + parts["set"] + parts["again"])
+        return sorted(took)
+
+    def results(self):
+        """What was checked in it and from outside, once it came to its end; None if it did not."""
+        end = [numbers(line) for line in self.lines("machine.txt") if line.startswith("check: the end")]
+        told = [numbers(line) for line in self.lines("ask.txt") if line.startswith("ask: the end")]
+        if self.runs.returncode or self.monitor.poll() is not None or not end or not told:
+            return None
+        return end[0], told[0]
+
+    def end(self):
+        for server in self.servers:
+            server.end()
+        self.disk.unlink(missing_ok=True)
+
+
+def tell(machine, end, told):
+    """Prints what was done and checked; whether nothing was wrong."""
+    bad = end["wrong bytes"] + told["wrong bytes"]
+    print(f"\n  memory     {end['filled']} MiB filled, then read back and written anew: {end['checked']} MiB checked")
+    print(f"  disk       {end['disk']} MiB written, dropped from memory and read back")
+    broken = told["broken connections"]
+    print(f"  network    {told['answers']} answers of {end['network']} KiB in all, {broken} broken connections")
+    took = machine.crossings()
+    if took:
+        print(f"  crossings  {len(took)}, half of them within {took[len(took) // 2]:.1f} ms")
+    most = [f"{server.most()} MiB of server {number}" for number, server in enumerate(machine.servers, 1)]
+    print(f"  most used  {', '.join(most)}")
+    print(f"  wrong      {bad} bytes")
+    return bad == 0 and broken == 0
