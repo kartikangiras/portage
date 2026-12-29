@@ -603,17 +603,6 @@ impl Pages {
         for (place, room) in places.iter().chain(&[(me, room)]) {
             rooms[usize::from(*place)] = whole_chunks(*room);
         }
-        let given: u64 = rooms[..usize::from(DISK)]
-            .iter()
-            .copied()
-            .map(u64::from)
-            .sum();
-        anyhow::ensure!(
-            given >= u64::from(total),
-            "the machine's servers give {} MiB, less than its {}",
-            (given * PAGE as u64) >> 20,
-            size >> 20
-        );
         let (faults, seals) = watch(&stretches)?;
         let shares = places.iter().map(|(with, _)| Share::new(*with, size));
         let shares = shares.collect::<io::Result<_>>();
@@ -1356,6 +1345,20 @@ impl Pages {
         }
         table.room[usize::from(place)] = whole_chunks(room);
         Ok(())
+    }
+
+    /// This server has room for so many bytes of the machine from now on, or for what it has.
+    pub fn has_room(&self, room: u64) {
+        let mut table = lock(&self.table);
+        let me = usize::from(self.me);
+        table.room[me] = whole_chunks(room).max(table.held[me]);
+    }
+
+    /// How many bytes of the machine all servers there are have room for.
+    pub fn room(&self) -> u64 {
+        let table = lock(&self.table);
+        let servers = table.room[..usize::from(DISK)].iter();
+        servers.map(|room| u64::from(*room) * PAGE as u64).sum()
     }
 
     /// The next pages of the disk's from `after` on that are not here, and where to go on from: at most `most`, and no

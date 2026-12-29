@@ -2,7 +2,7 @@
 //! into what its own worker has left lives on them too then, its processors on
 //! one of them all at a time (`virtax_vmm::vm::portage`).
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,7 @@ use anyhow::Context;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use virtax_cluster::configuration::NodeKey;
+use virtax_vmm::Spread;
 use virtax_vmm::proof::{self, Key};
 
 use crate::MachineId;
@@ -87,8 +88,9 @@ struct Shared {
 /// Set once, as the worker starts.
 static SHARED: OnceLock<Shared> = OnceLock::new();
 
-/// The machines of this worker that live on others too.
-static ON_TWO: Mutex<BTreeSet<MachineId>> = Mutex::new(BTreeSet::new());
+/// The machines of this worker that may live on others too, and where the
+/// memory of each lies.
+static SPREAD: Mutex<BTreeMap<MachineId, Spread>> = Mutex::new(BTreeMap::new());
 
 /// The process that lends, 0 while none does.
 static LENDER: AtomicI32 = AtomicI32::new(0);
@@ -106,12 +108,13 @@ pub fn told(lend: Option<Lent>, borrow: &[Lent]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Notes whether machine `id` lives on several servers, as its vmm says.
-pub fn note(id: &MachineId, on_two: bool) {
-    let mut noted = ON_TWO.lock().unwrap_or_else(PoisonError::into_inner);
-    match on_two {
-        true => noted.insert(id.clone()),
-        false => noted.remove(id),
+/// Notes where the memory of machine `id` lies, as its vmm says of one that may
+/// live on several servers.
+pub fn note(id: &MachineId, spread: Option<Spread>) {
+    let mut noted = SPREAD.lock().unwrap_or_else(PoisonError::into_inner);
+    match spread {
+        Some(spread) => noted.insert(id.clone(), spread),
+        None => noted.remove(id),
     };
 }
 
@@ -119,10 +122,20 @@ fn shared() -> Shared {
     SHARED.get().copied().unwrap_or_default()
 }
 
-/// Whether a machine of this worker lives on others too.
-fn spread() -> bool {
-    let noted = ON_TWO.lock().unwrap_or_else(PoisonError::into_inner);
-    !noted.is_empty()
+/// Where the memory of all machines of this worker lies that may live on others
+/// too, if there are any.
+fn spread() -> Option<Spread> {
+    let noted = SPREAD.lock().unwrap_or_else(PoisonError::into_inner);
+    noted.values().copied().reduce(|all, one| Spread {
+        has: all.has + one.has,
+        here: all.here + one.here,
+        elsewhere: all.elsewhere + one.elsewhere,
+    })
+}
+
+/// What such machines were promised and never touched yet, in bytes.
+fn untouched(spread: Spread) -> u64 {
+    spread.has.saturating_sub(spread.here + spread.elsewhere)
 }
 
 /// How much memory the process that lends has.
@@ -139,7 +152,12 @@ pub fn of_machines(total: u64, in_use: Option<u64>) -> (u64, Option<u64>) {
 /// What this worker's machines could still get, of the `available` bytes the
 /// host's kernel could hand out.
 pub fn left(available: u64) -> u64 {
-    shared().left(available, spread(), lending())
+    shared().left(
+        crate::measure::host_memory(),
+        available,
+        spread(),
+        lending(),
+    )
 }
 
 /// What the host must have left for a machine of `memory` bytes that starts
@@ -161,7 +179,7 @@ impl Shared {
         self,
         total: u64,
         in_use: Option<u64>,
-        spread: bool,
+        spread: Option<Spread>,
         lending: u64,
     ) -> (u64, Option<u64>) {
         let kept = match self.lent + self.borrowed {
@@ -170,21 +188,21 @@ impl Shared {
         };
         let own = total.saturating_sub(self.lent + kept);
         let theirs = own + self.borrowed;
-        // A machine on several servers was given all that was left here and
-        // all that is borrowed, whether it has touched it yet or not.
-        if spread {
-            return (theirs, Some(theirs));
-        }
-        (theirs, in_use.map(|used| used.saturating_sub(lending)))
+        // What a machine on several servers has elsewhere is in use, too, and
+        // so is what it was promised, whether it has touched it yet or not.
+        let more = spread.map_or(0, |spread| spread.elsewhere + untouched(spread));
+        let in_use = in_use.map(|used| used.saturating_sub(lending) + more);
+        (theirs, in_use.map(|used| used.min(theirs)))
     }
 
-    /// What is lent and not asked for yet is not this worker's machines', and
-    /// a machine on several servers was given all that is left.
-    fn left(self, available: u64, spread: bool, lending: u64) -> u64 {
-        match spread {
-            true => 0,
-            false => available.saturating_sub(self.lent.saturating_sub(lending)),
-        }
+    /// What is lent and not asked for yet is not this worker's machines', nor is
+    /// what a machine on several servers was promised and has not touched yet,
+    /// and what its vmm needs beside that.
+    fn left(self, total: u64, available: u64, spread: Option<Spread>, lending: u64) -> u64 {
+        let promised = spread.map_or(0, |spread| {
+            untouched(spread) + kept(total, total + self.borrowed)
+        });
+        available.saturating_sub(self.lent.saturating_sub(lending) + promised)
     }
 
     fn needs(self, memory: u64, total: u64, available: u64) -> u64 {
@@ -351,7 +369,7 @@ mod tests {
     fn a_worker_that_shares_nothing_has_all_of_its_host() {
         let none = Shared::default();
         assert_eq!(
-            none.of_machines(32 * GIB, Some(3 * GIB), false, 0),
+            none.of_machines(32 * GIB, Some(3 * GIB), None, 0),
             (32 * GIB, Some(3 * GIB))
         );
     }
@@ -363,26 +381,46 @@ mod tests {
             borrowed: 0,
         };
         let kept = kept(16 * GIB, 20 * GIB);
-        let (theirs, in_use) = lends.of_machines(16 * GIB, Some(5 * GIB), false, 3 * GIB);
+        let (theirs, in_use) = lends.of_machines(16 * GIB, Some(5 * GIB), None, 3 * GIB);
         assert_eq!(theirs, 12 * GIB - kept);
         assert_eq!(in_use, Some(2 * GIB), "a lent page counts once");
     }
 
     #[test]
-    fn what_a_worker_borrows_is_its_machines_until_one_lives_on_both() {
+    fn what_a_worker_borrows_is_its_machines_but_for_what_one_was_promised() {
         let borrows = Shared {
             lent: 0,
             borrowed: 4 * GIB,
         };
         let theirs = 20 * GIB - kept(16 * GIB, 20 * GIB);
         assert_eq!(
-            borrows.of_machines(16 * GIB, Some(GIB), false, 0),
+            borrows.of_machines(16 * GIB, Some(GIB), None, 0),
             (theirs, Some(GIB))
         );
+        let one = |has: u64, here: u64, elsewhere: u64| {
+            let gib = |gib: u64| gib * GIB;
+            let (has, here, elsewhere) = (gib(has), gib(here), gib(elsewhere));
+            Some(Spread {
+                has,
+                here,
+                elsewhere,
+            })
+        };
+        // It has 6 GiB so far, 5 of them here, and may still grow.
         assert_eq!(
-            borrows.of_machines(16 * GIB, Some(GIB), true, 0),
+            borrows.of_machines(16 * GIB, Some(6 * GIB), one(8, 5, 1), 0),
+            (theirs, Some(9 * GIB))
+        );
+        assert_eq!(
+            borrows.of_machines(16 * GIB, Some(16 * GIB), one(19, 15, 4), 0),
             (theirs, Some(theirs)),
-            "nothing is left beside a machine on several servers"
+            "nothing is left beside one that has all of both"
+        );
+        let beside = kept(16 * GIB, 20 * GIB);
+        assert_eq!(borrows.left(16 * GIB, 9 * GIB, None, 0), 9 * GIB);
+        assert_eq!(
+            borrows.left(16 * GIB, 9 * GIB, one(8, 5, 1), 0),
+            7 * GIB - beside
         );
     }
 
@@ -397,13 +435,11 @@ mod tests {
         let beside = kept(16 * GIB, 12 * GIB);
         assert_eq!(needs(12 * GIB), 8 * GIB + beside);
         assert!(needs(14 * GIB) > 10 * GIB, "it fits on both no more");
-        assert_eq!(borrows.left(10 * GIB, false, 0), 10 * GIB);
-        assert_eq!(borrows.left(10 * GIB, true, 0), 0);
         let lends = Shared {
             lent: 4 * GIB,
             borrowed: 0,
         };
-        assert_eq!(lends.left(10 * GIB, false, GIB), 7 * GIB);
+        assert_eq!(lends.left(16 * GIB, 10 * GIB, None, GIB), 7 * GIB);
     }
 
     #[test]

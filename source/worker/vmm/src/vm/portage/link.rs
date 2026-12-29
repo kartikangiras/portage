@@ -13,7 +13,7 @@ use super::pages::{self, Run};
 use crate::proof::Key;
 
 /// What both servers' vmms speak: one of another build is refused as the machine starts.
-pub const SPOKEN: u32 = 4;
+pub const SPOKEN: u32 = 5;
 /// How long the lending server may take to answer as a machine starts, and one that was lost and is asked again.
 pub const PATIENCE: Duration = Duration::from_secs(60);
 pub const AGAIN: Duration = Duration::from_secs(4);

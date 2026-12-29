@@ -39,7 +39,7 @@ use crate::fitting::{Fittings, Lends, Wide as Ordered};
 use crate::proof::Key;
 pub use home::{Machine, Wide};
 use keeper::Keeper;
-use pages::{Choice, DISK, HOME, LENDS, Pages, Place};
+use pages::{DISK, HOME, LENDS, NOBODY, Pages, Place};
 use side::{Side, Trouble};
 
 /// What a server keeps of its memory for what else runs on it when a machine takes the rest: this much, or a part of
@@ -61,12 +61,12 @@ struct Offer {
     keep: Option<PathBuf>,
 }
 
-/// Has a machine that is larger than what this server has left live on others too, when they lend to this: as the
-/// machine's order says, or `VIRTAX_BORROW`, which names the address that each lends at and how much, in MiB, such as
+/// Has a machine that is larger than what this server has left, or that may grow to be, live on others too, when they
+/// lend to this: as the machine's order says, or `VIRTAX_BORROW`, which names the address that each lends at and how much, in MiB, such as
 /// `10.0.0.2:7404,16000 10.0.0.3:7404,8000`, and may say after that how much of its own this server gives to one machine
 /// at most. `VIRTAX_BORROW_KEEP` names a directory for what the others hold then, so that they can be lost. The machine's
 /// memory is plain then, whatever the worker gives it.
-pub fn borrows(memory: u64, fittings: &mut Fittings) -> anyhow::Result<()> {
+pub fn borrows(memory: u64, most: u64, fittings: &mut Fittings) -> anyhow::Result<()> {
     let said = std::env::var("VIRTAX_BORROW").ok();
     let offer = match (fittings.wide.take(), said) {
         (Some(ordered), _) if ordered.home.is_some() => {
@@ -90,14 +90,17 @@ pub fn borrows(memory: u64, fittings: &mut Fittings) -> anyhow::Result<()> {
     let Some(offer) = offer.filter(|_| fittings.state.is_none()) else {
         return Ok(());
     };
-    let here = left(&std::fs::read_to_string("/proc/meminfo")?, memory);
+    // It never grows larger than all of the servers together.
+    let most = most.max(memory);
+    let here = left(&std::fs::read_to_string("/proc/meminfo")?, most);
     let here = here.context("this server does not say how much memory it has left")?;
-    if let Some(home) = offer.home(memory, here)? {
+    if let Some(home) = offer.home(memory, most, here)? {
         tracing::info!(
             memory_mib = memory >> 20,
+            most_mib = most >> 20,
             home_mib = home >> 20,
             lent_mib = offer.lent() >> 20,
-            "the machine is larger than what this server has left, and will live on others too"
+            "the machine is larger than what this server has left, or may grow to be, and can live on others too"
         );
         fittings.memory = None;
         fittings.wide = Some(Ordered {
@@ -143,10 +146,11 @@ impl Offer {
         self.lends.iter().map(|lends| lends.memory).sum()
     }
 
-    /// What this server, which has `left`, holds of a machine of `memory` bytes; nothing when it holds all of it alone.
-    fn home(&self, memory: u64, left: u64) -> anyhow::Result<Option<u64>> {
+    /// What this server, which has `left`, holds of a machine of `memory` bytes that may grow to `most`; nothing when it
+    /// holds all of it alone, however large that gets.
+    fn home(&self, memory: u64, most: u64, left: u64) -> anyhow::Result<Option<u64>> {
         let here = left.min(self.own);
-        if memory <= here {
+        if most <= here {
             return Ok(None);
         }
         anyhow::ensure!(
@@ -187,7 +191,9 @@ type Lying = OnceLock<Weak<Side>>;
 
 /// The machine's memory watched, from before anything is written into it; on several servers once it is spread.
 pub struct Laid {
-    /// The servers that lend, to the machine's home alone, and what the disk has of what they hold.
+    /// How much of the machine its home has at most, the servers that lend to it, and what the disk has of what they
+    /// hold: known to the home alone.
+    home: u64,
     lends: Vec<Lends>,
     key: Key,
     keeper: Option<Keeper>,
@@ -200,10 +206,29 @@ pub struct Laid {
     watch: JoinHandle<()>,
 }
 
-/// Lays the memory of a machine of `size` bytes that starts out for several servers.
+/// How much of a machine this server can hold that has `held` of it already, and `more` for what it needs beside it; of
+/// one of `memory` bytes, and no more than `most`.
+fn holds(held: u64, more: u64, memory: u64, most: u64) -> anyhow::Result<u64> {
+    let left = left(&std::fs::read_to_string("/proc/meminfo")?, memory);
+    let left = left.context("this server does not say how much memory it has left")?;
+    Ok(most.min(held + left + more))
+}
+
+/// Lays the memory of a machine that starts out for several servers, `size` bytes when it is as large as it can grow.
 pub fn lay(guest: &GuestMemoryMmap, size: u64, ordered: Ordered) -> anyhow::Result<Laid> {
     let home = ordered.home;
     let home = home.context("nobody said how much of the machine is here")?;
+    anyhow::ensure!(
+        ordered.holds() >= size,
+        "the machine's servers give {} MiB, less than its {}",
+        ordered.holds() >> 20,
+        size >> 20
+    );
+    anyhow::ensure!(
+        ordered.lends.len() <= usize::from(DISK - LENDS),
+        "{} servers are more than can lend to a machine",
+        ordered.lends.len()
+    );
     let lent = ordered.lends.iter().map(|lends| lends.memory).sum();
     let keeper = match &ordered.keep {
         Some(keep) => match Keeper::new(keep, size, size.min(lent)) {
@@ -218,19 +243,16 @@ pub fn lay(guest: &GuestMemoryMmap, size: u64, ordered: Ordered) -> anyhow::Resu
         },
         None => None,
     };
-    let places = ordered.lends.iter().zip(LENDS..);
-    let mut places: Vec<_> = places.map(|(lends, place)| (place, lends.memory)).collect();
-    anyhow::ensure!(
-        places.len() <= usize::from(DISK - LENDS),
-        "{} servers are more than can lend to a machine",
-        places.len()
-    );
-    if keeper.is_some() {
-        places.push((DISK, size));
-    }
-    let mut laid = lay_as(HOME, guest, home, &places)?;
-    (laid.lends, laid.key, laid.keeper) = (ordered.lends, ordered.key, keeper);
-    Ok(laid)
+    // Those that lend come to it as they are there.
+    let disk = keeper.as_ref().map(|_| (DISK, size));
+    let laid = lay_as(HOME, guest, home, disk.as_slice())?;
+    Ok(Laid {
+        home,
+        lends: ordered.lends,
+        key: ordered.key,
+        keeper,
+        ..laid
+    })
 }
 
 fn lay_as(
@@ -249,6 +271,7 @@ fn lay_as(
             .spawn(move || watches(&pages, &side, &stop))?
     };
     Ok(Laid {
+        home: room,
         lends: Vec::new(),
         key: Key::default(),
         keeper: None,
@@ -298,12 +321,12 @@ fn watches(pages: &Pages, side: &Lying, stop: &EventFd) {
         for fault in waiting.drain(..) {
             match &side {
                 Some(side) => again(side, || side.serve(fault, &mut stuck)),
-                // The machine is put together: all of it is here so far, or nobody's.
+                // The machine is put together: all that it has so far is here.
                 None => {
-                    if let Choice::Take = pages.choose(fault.page, fault.thread, false) {
+                    if pages.whose(fault.page) == NOBODY {
                         let _ = pages.take(fault.page, HOME);
                     }
-                    pages.wake(fault.page, 1);
+                    let _ = pages.make(fault.page);
                 }
             }
         }
@@ -337,16 +360,19 @@ mod tests {
     fn only_a_machine_larger_than_what_is_left_borrows() {
         let read = |said: &str| Offer::read(said, Key::default());
         let offer = read("10.0.0.2:7404,4096").unwrap();
-        let home = |gib: u64| offer.home(gib * GIB, 3 * GIB);
+        let home = |gib: u64| offer.home(gib * GIB, gib * GIB, 3 * GIB);
         assert_eq!(home(3).unwrap(), None);
         assert_eq!(home(6).unwrap(), Some(3 * GIB));
         assert_eq!(home(7).unwrap(), Some(3 * GIB));
+        // One that fits now and may not later can live on both from the start.
+        assert_eq!(offer.home(GIB, 9 * GIB, 3 * GIB).unwrap(), Some(3 * GIB));
+        assert_eq!(offer.home(GIB, 3 * GIB, 3 * GIB).unwrap(), None);
         let refused = home(8).unwrap_err().to_string();
         assert!(refused.contains("8192 MiB"), "{refused}");
         let capped = |own: &str, gib: u64| {
             let offer = read(&format!("10.0.0.2:7404,4096,{own}")).unwrap();
             offer
-                .home(gib * GIB, 3 * GIB)
+                .home(gib * GIB, gib * GIB, 3 * GIB)
                 .unwrap()
                 .map(|home| home / GIB)
         };
@@ -358,8 +384,11 @@ mod tests {
         }
         let several = read("10.0.0.2:7404,4096,2048 10.0.0.3:7404,1024").unwrap();
         assert_eq!((several.lends.len(), several.own), (2, 2 * GIB));
-        assert_eq!(several.home(7 * GIB, 3 * GIB).unwrap(), Some(2 * GIB));
-        assert!(several.home(8 * GIB, 3 * GIB).is_err());
+        assert_eq!(
+            several.home(7 * GIB, 7 * GIB, 3 * GIB).unwrap(),
+            Some(2 * GIB)
+        );
+        assert!(several.home(8 * GIB, 8 * GIB, 3 * GIB).is_err());
     }
 
     #[test]

@@ -106,7 +106,7 @@ index 643f669a2..4f571888a 100644
      }
  
 diff --git a/worker/bin/src/work.rs b/worker/bin/src/work.rs
-index 6cd133fb1..9a5023ec9 100644
+index 6cd133fb1..35b01618a 100644
 --- a/worker/bin/src/work.rs
 +++ b/worker/bin/src/work.rs
 @@ -1200,6 +1200,8 @@ struct Shared<C, P> {
@@ -123,7 +123,7 @@ index 6cd133fb1..9a5023ec9 100644
          Some(vmm::holding_answer::Holding::Busy(busy)) => {
              let held = busy.holding.context("a busy vmm named no machine")?;
 +            let id = MachineId::from(held.id.as_str());
-+            crate::lent::note(&id, busy.on_two);
++            crate::lent::note(&id, busy.spread);
              Holding::Machine(
 -                MachineId::from(held.id.as_str()),
 +                id,
@@ -163,7 +163,7 @@ index 6cd133fb1..9a5023ec9 100644
      }
  
      fn sockets_remove(&self, id: &MachineId) {
-+        crate::lent::note(id, false);
++        crate::lent::note(id, None);
          self.parts
              .sockets
              .write()
@@ -201,19 +201,19 @@ index 6cd133fb1..9a5023ec9 100644
                      }
                  })?
                  .into_inner();
-+            crate::lent::note(id, busy.on_two);
++            crate::lent::note(id, busy.spread);
              Ok::<_, anyhow::Error>((
                  phase(busy.phase)?,
                  busy.holding
 diff --git a/worker/bin/src/work/tests.rs b/worker/bin/src/work/tests.rs
-index c79aa86d9..ac8b1aa5f 100644
+index c79aa86d9..009d5c7a3 100644
 --- a/worker/bin/src/work/tests.rs
 +++ b/worker/bin/src/work/tests.rs
 @@ -1289,6 +1289,7 @@ impl FakeVmm {
                  && !self.9.load(std::sync::atomic::Ordering::SeqCst),
              why_ended: held.why_ended.clone(),
              faulted: held.why_ended.is_some(),
-+            on_two: false,
++            spread: None,
          }))
      }
  

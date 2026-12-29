@@ -177,7 +177,9 @@ fn build(hello: &[u8], most: u64) -> anyhow::Result<Built> {
         "this server's vmm speaks {}, and the machine's {spoken}",
         link::SPOKEN
     );
-    let size = read.long()?;
+    let (start, more) = (read.long()?, read.long()?);
+    let size = start.checked_add(more);
+    let size = size.context("the machine is larger than any")?;
     let place = Place::try_from(read.word()?)?;
     anyhow::ensure!(
         (LENDS..DISK).contains(&place),
@@ -205,7 +207,7 @@ fn build(hello: &[u8], most: u64) -> anyhow::Result<Built> {
     let kvm = Kvm::new().context("cannot open KVM")?;
     let vm = Arc::new(kvm.create_vm().context("cannot create a virtual machine")?);
     carried::stay_when_idle(&vm)?;
-    let made = memory::make(&memory::Backing::Plain, size, 0)?;
+    let made = memory::make(&memory::Backing::Plain, start, more)?;
     let laid = lay_as(place, &made.guest, away, &[(HOME, size)])?;
     let log = kept.then(|| Log::of(&vm, &made.guest)).transpose()?;
     memory::register(&vm, &made.guest, log.is_some())?;
@@ -361,6 +363,7 @@ fn one(cross: TcpStream, listener: &TcpListener, most: u64, key: Key) -> anyhow:
     };
     let wide = Wide {
         side: side.clone(),
+        home: None,
         stop: laid.stop,
         watch: Some(laid.watch),
     };

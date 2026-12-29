@@ -13,20 +13,30 @@ index 1a0717046..9d4b0a502 100644
          .compile_fds(files)?;
      Ok(())
 diff --git a/worker/vmm/proto/virtax/vmm/vmm.proto b/worker/vmm/proto/virtax/vmm/vmm.proto
-index 4d44ea3c2..bdfac0159 100644
+index 4d44ea3c2..c6af042ed 100644
 --- a/worker/vmm/proto/virtax/vmm/vmm.proto
 +++ b/worker/vmm/proto/virtax/vmm/vmm.proto
-@@ -79,6 +79,9 @@ message Busy {
+@@ -79,6 +79,19 @@ message Busy {
    // Whether that end was a fault, which why_ended says; false for a machine
    // that switched itself off, and from a vmm of an older build.
    bool faulted = 9;
-+  // Whether the machine lives on two servers; false from a vmm of an older
++  // Where the memory of a machine that may live on several servers lies; none
++  // of one that lives on this server alone, and none from a vmm of an older
 +  // build.
-+  bool on_two = 10;
++  optional Spread spread = 10;
++}
++
++// How much memory a machine that may live on several servers has now, how much
++// of that lies on this server, and how much elsewhere, in bytes. The rest it
++// never touched.
++message Spread {
++  uint64 has = 1;
++  uint64 here = 2;
++  uint64 elsewhere = 3;
  }
  
  // What a vmm builds a machine as; a saved state only fits a machine built
-@@ -177,6 +180,30 @@ message Fittings {
+@@ -177,6 +190,30 @@ message Fittings {
    // arm64: the machine's interrupt controller; unset is gic-v3, as every
    // arm64 machine had before. A vmm refuses one its host's KVM does not give.
    virtax.vmm.saved.InterruptController interrupt_controller = 9;
@@ -105,7 +115,7 @@ index 59e6f17fb..be04a2b0b 100644
      fn write_at(&self, bytes: &[u8], at: u64) -> io::Result<()> {
          let at = usize::try_from(at).map_err(io::Error::other)?;
 diff --git a/worker/vmm/src/fitting.rs b/worker/vmm/src/fitting.rs
-index a7e2a60d4..58952d89e 100644
+index a7e2a60d4..c7d998a32 100644
 --- a/worker/vmm/src/fitting.rs
 +++ b/worker/vmm/src/fitting.rs
 @@ -5,6 +5,7 @@ use virtax_host_module::MemoryName;
@@ -116,7 +126,7 @@ index a7e2a60d4..58952d89e 100644
  use crate::proto;
  
  #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-@@ -84,6 +85,38 @@ pub struct Fittings {
+@@ -84,6 +85,46 @@ pub struct Fittings {
      pub assets: Option<Assets>,
      /// arm64: the machine's interrupt controller, gic-v3 unless said.
      pub interrupt_controller: InterruptController,
@@ -134,6 +144,14 @@ index a7e2a60d4..58952d89e 100644
 +    pub home: Option<u64>,
 +    /// The directory of the disk that has what the others hold, for when one of them is lost; None: the machine ends then.
 +    pub keep: Option<PathBuf>,
++}
++
++impl Wide {
++    /// How much of a machine all of the servers hold together, in bytes.
++    pub fn holds(&self) -> u64 {
++        let lent = self.lends.iter().map(|lends| lends.memory);
++        lent.fold(self.home.unwrap_or(0), u64::saturating_add)
++    }
 +}
 +
 +/// A server that lends: where, and how many bytes at most.
@@ -155,7 +173,7 @@ index a7e2a60d4..58952d89e 100644
  }
  
  pub use crate::proto::saved::InterruptController;
-@@ -115,6 +148,10 @@ pub enum Unreadable {
+@@ -115,6 +156,10 @@ pub enum Unreadable {
      Seen(#[from] crate::assets::seen::NotAName),
      #[error("a net carries packets of 68 to 65535 bytes, not {0}")]
      Largest(u32),
@@ -166,7 +184,7 @@ index a7e2a60d4..58952d89e 100644
  }
  
  impl TryFrom<proto::Fittings> for Fittings {
-@@ -176,6 +213,25 @@ impl TryFrom<proto::Fittings> for Fittings {
+@@ -176,6 +221,25 @@ impl TryFrom<proto::Fittings> for Fittings {
                  })
                  .transpose()?,
              interrupt_controller,
@@ -267,14 +285,14 @@ index 02d5178e1..2d5c7bc84 100644
      )
      .await;
 diff --git a/worker/vmm/src/orders.rs b/worker/vmm/src/orders.rs
-index d36d49cca..18c562157 100644
+index d36d49cca..771687f38 100644
 --- a/worker/vmm/src/orders.rs
 +++ b/worker/vmm/src/orders.rs
 @@ -148,6 +148,7 @@ fn busy(held: &Held) -> proto::Busy {
          reset: held.vm.as_ref().map_or_else(Vec::new, Vm::reset),
          why_ended: held.why_ended.clone(),
          faulted: held.faulted,
-+        on_two: held.fittings.wide.is_some(),
++        spread: held.vm.as_ref().and_then(Vm::spread),
      }
  }
  
@@ -287,7 +305,7 @@ index d36d49cca..18c562157 100644
 +        let mut fittings = Fittings::try_from(request.fittings.unwrap_or_default())
              .map_err(|error| Status::invalid_argument(error.to_string()))?;
 +        #[cfg(target_arch = "x86_64")]
-+        crate::vm::portage::borrows(machine.memory.0, &mut fittings)
++        crate::vm::portage::borrows(machine.memory.0, machine.most.memory.0, &mut fittings)
 +            .map_err(|error| Status::failed_precondition(format!("{error:#}")))?;
          let assets = match taken_on(&fittings)? {
              Some(taken) => {
@@ -360,7 +378,7 @@ index 7892271e4..d310ef5eb 100644
      let starting_hung = Arc::new(AtomicBool::new(false));
      let (hung, kept, undone) = (
 diff --git a/worker/vmm/src/vm/mod.rs b/worker/vmm/src/vm/mod.rs
-index 7d38cbee2..4e13ea867 100644
+index 7d38cbee2..d842adce5 100644
 --- a/worker/vmm/src/vm/mod.rs
 +++ b/worker/vmm/src/vm/mod.rs
 @@ -5,6 +5,8 @@ pub mod hotplug;
@@ -434,11 +452,11 @@ index 7d38cbee2..4e13ea867 100644
 +        let mut laid = match fittings.wide.clone() {
 +            Some(asked) => {
 +                anyhow::ensure!(
-+                    matches!(backing, Backing::Plain) && room.memory == 0,
-+                    "a machine on several servers has plain memory, and none to grow into yet"
++                    matches!(backing, Backing::Plain),
++                    "a machine on several servers has plain memory"
 +                );
 +                portage::carried::stay_when_idle(&vm)?;
-+                Some(portage::lay(&guest, size, asked)?)
++                Some(portage::lay(&guest, size + room.memory, asked)?)
 +            }
 +            None => None,
 +        };
@@ -525,7 +543,7 @@ index 7d38cbee2..4e13ea867 100644
              mut steps,
          } = self;
          giver.seal()?;
-@@ -1242,8 +1303,44 @@ impl Built {
+@@ -1242,8 +1303,45 @@ impl Built {
          if matches!(wanted, Wanted::Pause) {
              maker.joins.hold();
          }
@@ -558,6 +576,7 @@ index 7d38cbee2..4e13ea867 100644
 +                        serial: serial.clone(),
 +                        endings,
 +                        size,
++                        more: room.memory,
 +                    },
 +                )?;
 +                gate.set(wanted);
@@ -572,7 +591,7 @@ index 7d38cbee2..4e13ea867 100644
          steps.mark("started");
          if how == How::Carried {
              arch::tell(&vm, &hotplug, &fittings.boot, comeback::known(&guest)?)
-@@ -1309,6 +1406,8 @@ impl Built {
+@@ -1309,6 +1407,8 @@ impl Built {
          steps.mark("told");
          steps.log(how.said());
          Ok(Vm {
@@ -581,7 +600,7 @@ index 7d38cbee2..4e13ea867 100644
              paused_us: std::sync::atomic::AtomicU64::new(0),
              paused,
              processors,
-@@ -1400,7 +1499,16 @@ impl Vm {
+@@ -1400,7 +1500,20 @@ impl Vm {
      ) -> anyhow::Result<Self> {
          match beginning {
              Beginning::Boot => {
@@ -591,15 +610,19 @@ index 7d38cbee2..4e13ea867 100644
 +                // On two servers a machine gives nothing back of its memory yet, and grows neither in memory nor in
 +                // processors.
 +                #[cfg(target_arch = "x86_64")]
-+                if setup.fittings.wide.is_some() {
++                if let Some(wide) = &setup.fittings.wide {
++                    let more = wide.holds().saturating_sub(shape.size) / BLOCK * BLOCK;
 +                    shape.reporting = false;
-+                    shape.room = Room::none(shape.queues);
++                    shape.room = Room {
++                        memory: shape.room.memory.min(more),
++                        ..Room::none(shape.queues)
++                    };
 +                    shape.present = vec![true; usize::from(shape.queues)];
 +                }
                  let mut built = Built::make(setup, shape, false)?;
                  comeback::booted(&built.guest)?;
                  let entry = arch::boot(
-@@ -1414,6 +1522,10 @@ impl Vm {
+@@ -1414,6 +1527,10 @@ impl Vm {
                  )?;
                  for (id, vcpu) in built.vcpus.iter().enumerate() {
                      arch::processor(&built.kvm, vcpu, u8::try_from(id)?, built.room.cpus, entry)?;
@@ -610,7 +633,7 @@ index 7d38cbee2..4e13ea867 100644
                  }
                  built.steps.mark("set");
                  built.finish(wanted, How::Booted)
-@@ -1499,7 +1611,27 @@ impl Vm {
+@@ -1499,7 +1616,41 @@ impl Vm {
      }
  
      pub fn press_power(&self) -> std::io::Result<()> {
@@ -618,18 +641,32 @@ index 7d38cbee2..4e13ea867 100644
 +        self.at_home(|| self.hotplug.raise(hotplug::Event::Power))
 +    }
 +
-+    /// Refuses to change what a machine on two servers is made of.
++    /// Where the memory of a machine that may live on several servers lies.
++    pub fn spread(&self) -> Option<crate::proto::Spread> {
++        #[cfg(target_arch = "x86_64")]
++        if let Some(wide) = &self.wide {
++            let (here, elsewhere) = wide.lies();
++            return Some(crate::proto::Spread {
++                has: self.size().memory,
++                here,
++                elsewhere,
++            });
++        }
++        None
++    }
++
++    /// Refuses to change what a machine on several servers is made of.
 +    fn stays_as_it_is(&self) -> std::io::Result<()> {
 +        #[cfg(target_arch = "x86_64")]
 +        if self.wide.is_some() {
 +            return Err(std::io::Error::other(
-+                "a machine on two servers keeps its processors and its devices while it runs",
++                "a machine that may live on several servers keeps its processors and its devices while it runs",
 +            ));
 +        }
 +        Ok(())
 +    }
 +
-+    /// Does what raises an interrupt of the machine's: with its processors on this server, when it lives on two.
++    /// Does what raises an interrupt of the machine's: with its processors on this server, when it lives on several.
 +    fn at_home<T>(&self, act: impl FnOnce() -> T) -> T {
 +        #[cfg(target_arch = "x86_64")]
 +        if let Some(wide) = &self.wide {
@@ -639,7 +676,7 @@ index 7d38cbee2..4e13ea867 100644
      }
  
      pub fn told(&self) -> tokio::sync::watch::Receiver<u64> {
-@@ -1507,6 +1639,7 @@ impl Vm {
+@@ -1507,6 +1658,7 @@ impl Vm {
      }
  
      pub fn resize_processors(&self, cpus: u8) -> std::io::Result<()> {
@@ -647,7 +684,37 @@ index 7d38cbee2..4e13ea867 100644
          let present = self.processors.present();
          let mut count = present.iter().filter(|present| **present).count();
          let wanted = usize::from(cpus);
-@@ -1569,6 +1702,7 @@ impl Vm {
+@@ -1541,6 +1693,12 @@ impl Vm {
+ 
+     pub fn resize_memory(&self, memory: u64) -> Result<(), Unresizable> {
+         let plugged = self.memory.as_ref().ok_or(Unresizable::NoRoom)?;
++        #[cfg(target_arch = "x86_64")]
++        if let Some(wide) = &self.wide {
++            wide.grow(self.size().memory, memory).map_err(|error| {
++                Unresizable::Failed(std::io::Error::other(format!("{error:#}")))
++            })?;
++        }
+         plugged.request((memory.saturating_sub(self.size) / BLOCK * BLOCK).min(plugged.size()));
+         self.memory_config_changed();
+         plugged.settle(EJECT_PATIENCE);
+@@ -1557,10 +1715,12 @@ impl Vm {
+ 
+     /// Tells the machine that its memory device's sizes changed.
+     fn memory_config_changed(&self) {
+-        let mut root = lock(&self.root);
+-        if let Some(slot) = root.slot_of(saved::Kind::Memory, MEMORY) {
+-            root.config_changed(slot);
+-        }
++        self.at_home(|| {
++            let mut root = lock(&self.root);
++            if let Some(slot) = root.slot_of(saved::Kind::Memory, MEMORY) {
++                root.config_changed(slot);
++            }
++        });
+     }
+ 
+     pub fn plug_block(
+@@ -1569,6 +1729,7 @@ impl Vm {
          file: Option<&HostFile>,
          storage: &Storage,
      ) -> anyhow::Result<()> {
@@ -655,7 +722,7 @@ index 7d38cbee2..4e13ea867 100644
          let (label, device) = self.maker.block(block, file, storage, None)?;
          let slot = self.maker.add(label, device)?;
          self.hotplug.plugged(slot)?;
-@@ -1576,6 +1710,7 @@ impl Vm {
+@@ -1576,6 +1737,7 @@ impl Vm {
      }
  
      pub fn plug_net(&self, net: &Net, tap: &Tap) -> anyhow::Result<()> {
@@ -663,7 +730,7 @@ index 7d38cbee2..4e13ea867 100644
          let (label, device) = self.maker.net(net, tap)?;
          let slot = self.maker.add(label, device)?;
          self.hotplug.plugged(slot)?;
-@@ -1599,6 +1734,7 @@ impl Vm {
+@@ -1599,6 +1761,7 @@ impl Vm {
          let slot = lock(&self.maker.root)
              .slot_of(kind, name)
              .ok_or_else(|| Unplugging::Missing(name.to_owned()))?;
@@ -671,7 +738,7 @@ index 7d38cbee2..4e13ea867 100644
          Ok(self
              .hotplug
              .eject(slot, hotplug::patience(EJECT_PATIENCE))?)
-@@ -1608,6 +1744,10 @@ impl Vm {
+@@ -1608,6 +1771,10 @@ impl Vm {
          // Said before the processors stop, so that an ask of init already on
          // its way is not taken for silence.
          self.paused.send_replace(true);
@@ -682,7 +749,7 @@ index 7d38cbee2..4e13ea867 100644
          let started = std::time::Instant::now();
          self.maker.joins.hold();
          let paused = self.processors.pause();
-@@ -1646,6 +1786,10 @@ impl Vm {
+@@ -1646,6 +1813,10 @@ impl Vm {
          }
          self.paused.send_replace(false);
          self.processors.resume();
@@ -693,19 +760,19 @@ index 7d38cbee2..4e13ea867 100644
          Ok(())
      }
  
-@@ -1675,6 +1819,11 @@ impl Vm {
+@@ -1675,6 +1846,11 @@ impl Vm {
      /// step took: the pause before it, each device, each processor, the
      /// interrupt controllers.
      pub fn save_timed(&self) -> anyhow::Result<(saved::State, Taken)> {
 +        #[cfg(target_arch = "x86_64")]
 +        anyhow::ensure!(
 +            self.wide.is_none(),
-+            "a machine on two servers cannot be saved or moved yet"
++            "a machine that may live on several servers cannot be saved or moved yet"
 +        );
          let mut steps: Taken = vec![(
              String::from("pause"),
              u128::from(self.paused_us.load(std::sync::atomic::Ordering::Relaxed)),
-@@ -1742,7 +1891,7 @@ impl Vm {
+@@ -1742,7 +1918,7 @@ impl Vm {
      }
  
      pub fn type_in(&self, bytes: &[u8]) -> usize {

@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -16,7 +16,7 @@ use vmm_sys_util::eventfd::EventFd;
 
 use super::carried::{self, Carrier};
 use super::link::{self, In, Link, Out, now};
-use super::pages::{HOME, LENDS, Pages, Place};
+use super::pages::{HOME, LENDS, PAGE, Pages, Place};
 use super::side::{
     self, Beside, CLOCK, Counts, DONE, Line, Side, State, Touch, Trouble, Where, attend, spawn,
 };
@@ -34,6 +34,8 @@ const ANSWERS: Duration = Duration::from_millis(1500);
 /// How often a server that was lost is asked whether it lends again, in seconds, and how often what lies on the disk is
 /// looked through for what one could have.
 const SEEKS: f64 = 1.0;
+/// How long the servers that lend may take to be there when a machine is to grow onto them, in seconds.
+const GROWS: f64 = 15.0;
 /// How far two servers' clocks may drift apart in a second: as fast as Linux lets one be corrected.
 const DRIFT: f64 = 5e-4;
 
@@ -45,7 +47,9 @@ pub struct Machine {
     pub buses: Arc<Buses>,
     pub serial: Arc<Mutex<serial::Port>>,
     pub endings: UnboundedSender<Ending>,
+    /// How large it starts, and how much it may grow by, in bytes.
     pub size: u64,
+    pub more: u64,
 }
 
 /// The machine's devices.
@@ -106,9 +110,10 @@ impl Beside for Arc<Devices> {
     }
 }
 
-/// What the servers that lend are told of the machine, as it starts and when one of them comes back.
+/// What the servers that lend are told of the machine, as it needs them and when one of them comes back.
 struct Hello {
     size: u64,
+    more: u64,
     key: Key,
     lends: Vec<Lends>,
     /// The MSRs that this server's KVM reads and takes, and how fast the machine's processors count.
@@ -135,6 +140,7 @@ impl Hello {
         hello
             .word(link::SPOKEN)
             .long(self.size)
+            .long(self.more)
             .word(u32::from(place))
             .long(lends.memory)
             .word(u32::from(self.kept))
@@ -166,7 +172,6 @@ impl Hello {
             at = %lends.at,
             place,
             answers_us = (answered * 1e6) as u64,
-            memory_mib = self.size >> 20,
             away_mib = lends.memory >> 20,
             kept = self.kept,
             "a server lends to the machine"
@@ -175,15 +180,28 @@ impl Hello {
     }
 }
 
-/// A machine on several servers, as the vmm of its home holds it.
+/// What the machine's home knows of it beside what every server does.
+pub struct Home {
+    hello: Hello,
+    devices: Arc<Devices>,
+    /// How much of the machine is here at most.
+    room: u64,
+    /// How large the machine is now, and whether it takes the servers that lend.
+    size: AtomicU64,
+    wanted: AtomicBool,
+}
+
+/// A machine that may live on several servers, as the vmm of each of them holds it.
 pub struct Wide {
     pub side: Arc<Side>,
+    pub home: Option<Arc<Home>>,
     pub stop: EventFd,
     pub watch: Option<JoinHandle<()>>,
 }
 
 impl Laid {
-    /// Spreads the machine, its processors made and standing still here, over the servers that were asked.
+    /// Has the machine, its processors made and standing still here, live on the servers that were asked, if it is too
+    /// large for this one.
     pub fn spread(self, kvm: &Kvm, machine: Machine) -> anyhow::Result<Wide> {
         let vcpus = machine.processors.vcpus();
         let (mine, hertz) = {
@@ -194,6 +212,7 @@ impl Laid {
         let cpus = vcpus.iter().map(|vcpu| carried::shown(&lock(vcpu)));
         let hello = Hello {
             size: machine.size,
+            more: machine.more,
             key: self.key,
             lends: self.lends,
             mine,
@@ -201,10 +220,15 @@ impl Laid {
             cpus: cpus.collect::<anyhow::Result<_>>()?,
             shown: self.shown,
             kept: self.keeper.is_some(),
-            behind: super::behind(machine.size),
+            behind: super::behind(machine.size + machine.more),
         };
-        let lines = (0..hello.lends.len()).map(|at| hello.ask(at, link::PATIENCE));
+        let wanted = machine.size > self.home;
+        let asked = if wanted { hello.lends.len() } else { 0 };
+        let lines = (0..asked).map(|at| hello.ask(at, link::PATIENCE));
         let lines = lines.collect::<anyhow::Result<Vec<_>>>()?;
+        for (line, lends) in lines.iter().zip(&hello.lends) {
+            self.pages.opened(line.with, lends.memory)?;
+        }
         let wakers = lock(&machine.root).wakers()?;
         let devices = Arc::new(Devices {
             root: machine.root,
@@ -233,34 +257,44 @@ impl Laid {
             running: Mutex::default(),
         });
         let _ = self.side.set(Arc::downgrade(&side));
+        let home = Arc::new(Home {
+            hello,
+            devices,
+            room: self.home,
+            size: AtomicU64::new(machine.size),
+            wanted: AtomicBool::new(wanted),
+        });
         // From here on whatever goes wrong ends the machine's threads, too.
         let wide = Wide {
             side: side.clone(),
+            home: Some(home.clone()),
             stop: self.stop,
             watch: Some(self.watch),
         };
         for line in &lines {
-            attends(&side, line, &devices)?;
+            attends(&side, line, &home.devices)?;
         }
         spawn("portage-leave", &side, |side| side.leaves())?;
         spawn("portage-call", &side, move |side| {
             calls(side, &wakers);
             Ok(())
         })?;
-        spawn("portage-say", &side, |side| {
-            says(side);
-            Ok(())
-        })?;
-        if side.keeper.is_some() {
-            spawn("portage-seek", &side, move |side| {
-                seeks(side, &hello, &devices)
+        {
+            let home = home.clone();
+            spawn("portage-say", &side, move |side| {
+                says(side, &home);
+                Ok(())
             })?;
         }
+        spawn("portage-seek", &side, move |side| seeks(side, &home))?;
         tracing::info!(
             servers = lines.len() + 1,
+            mib = machine.size >> 20,
+            most_mib = (machine.size + machine.more) >> 20,
+            home_mib = self.home >> 20,
             kept = side.keeper.is_some(),
             seals = side.pages.seals(),
-            "the machine is spread over several servers"
+            "a machine that can live on several servers"
         );
         Ok(wide)
     }
@@ -278,9 +312,14 @@ fn attends(side: &Arc<Side>, line: &Arc<Line>, devices: &Arc<Devices>) -> anyhow
     Ok(())
 }
 
-/// Asks the servers that were lost whether they lend again, and gives those that do what lies on the disk.
-fn seeks(side: &Arc<Side>, hello: &Hello, devices: &Arc<Devices>) -> anyhow::Result<()> {
+/// Asks the servers that the machine takes and that are not there whether they lend, again or for the first time, and gives
+/// those that do what lies on the disk.
+fn seeks(side: &Arc<Side>, home: &Home) -> anyhow::Result<()> {
+    let hello = &home.hello;
     while side.lives(SEEKS) {
+        if !home.wanted.load(Ordering::Relaxed) {
+            continue;
+        }
         for at in 0..hello.lends.len() {
             if side.line(Hello::place(at)).is_some() || side.ended() {
                 continue;
@@ -291,7 +330,7 @@ fn seeks(side: &Arc<Side>, hello: &Hello, devices: &Arc<Devices>) -> anyhow::Res
                     let _serving = lock(&side.serving);
                     side.pages.opened(line.with, hello.lends[at].memory)?;
                     lock(&side.lines).push(line.clone());
-                    attends(side, &line, devices)?;
+                    attends(side, &line, &home.devices)?;
                 }
                 Err(error) => {
                     tracing::debug!(at = %hello.lends[at].at, error = format!("{error:#}"), "a server does not lend yet");
@@ -471,17 +510,17 @@ fn clocks(side: &Side, line: &Arc<Line>) -> Result<(), Trouble> {
 }
 
 /// Says once a second how the machine lies on its servers, while that changes.
-fn says(side: &Side) {
+fn says(side: &Side, home: &Home) {
     let into = std::env::var_os("VIRTAX_PORTAGE_SAID").map(std::path::PathBuf::from);
     let began = now();
     let mut last = 0;
     while side.lives(1.0) {
-        last = say(side, began, last, into.as_deref());
+        last = say(side, home, began, last, into.as_deref());
     }
-    say(side, began, 0, into.as_deref());
+    say(side, home, began, 0, into.as_deref());
 }
 
-fn say(side: &Side, began: f64, last: u64, into: Option<&std::path::Path>) -> u64 {
+fn say(side: &Side, home: &Home, began: f64, last: u64, into: Option<&std::path::Path>) -> u64 {
     let pages = side.pages.counts();
     let count = |count: &AtomicU64| count.load(Ordering::Relaxed);
     let counts = &side.counts;
@@ -504,12 +543,13 @@ fn say(side: &Side, began: f64, last: u64, into: Option<&std::path::Path>) -> u6
     let lent = lent.collect::<Vec<_>>().join(",");
     let away: u32 = pages.lent.iter().map(|(_, held)| held).sum();
     let line = format!(
-        "{{\"s\":{:.1},\"at\":\"{}\",\"server\":{place},\"crossings\":{crossings},\"home_mib\":{},\"away_mib\":{},\"disk_mib\":{},\"machine_mib\":{},\"lent\":[{lent}],\"pages_on_both\":{},\"sealed\":{},\"brought\":{},\"given\":{},\"sent_kib\":{},\"called\":{},\"touched\":{},\"crossing_ms\":{:.2},\"kept_mib\":{},\"lost\":{lost},\"back\":{back},\"filled_mib\":{}}}",
+        "{{\"s\":{:.1},\"at\":\"{}\",\"server\":{place},\"crossings\":{crossings},\"home_mib\":{},\"away_mib\":{},\"disk_mib\":{},\"machine_mib\":{},\"most_mib\":{},\"lent\":[{lent}],\"pages_on_both\":{},\"sealed\":{},\"brought\":{},\"given\":{},\"sent_kib\":{},\"called\":{},\"touched\":{},\"crossing_ms\":{:.2},\"kept_mib\":{},\"lost\":{lost},\"back\":{back},\"filled_mib\":{}}}",
         now() - began,
         if place == HOME { "home" } else { "away" },
         mib(pages.home),
         mib(away),
         mib(pages.disk),
+        home.size.load(Ordering::Relaxed) >> 20,
         mib(pages.all),
         pages.both,
         pages.sealed,
@@ -556,6 +596,53 @@ impl Wide {
     pub fn release(&self) {
         self.side.hold(false);
     }
+
+    /// How many bytes of the machine lie here, and how many elsewhere.
+    pub fn lies(&self) -> (u64, u64) {
+        let pages = self.side.pages.counts();
+        let lent: u32 = pages.lent.iter().map(|(_, held)| held).sum();
+        let bytes = |pages: u32| u64::from(pages) * PAGE as u64;
+        (bytes(pages.home), bytes(pages.disk + lent))
+    }
+
+    /// Has room for the machine to have `size` bytes from now on, which has `now` of them: here, or on the servers that
+    /// lend, which are asked now if they were not before.
+    pub fn grow(&self, now: u64, size: u64) -> anyhow::Result<()> {
+        let (side, home) = (&self.side, self.home.as_ref());
+        let home = home.context("this server only lends to the machine")?;
+        let (here, elsewhere) = self.lies();
+        anyhow::ensure!(
+            size >= now || elsewhere == 0,
+            "a machine that lives on several servers does not shrink"
+        );
+        let most = home.hello.size + home.hello.more;
+        let room = super::holds(here, taken(), most, home.room)?;
+        side.pages.has_room(room);
+        if size > room {
+            home.wanted.store(true, Ordering::Relaxed);
+            let until = link::now() + GROWS;
+            while side.pages.room() < size && link::now() < until && side.lives(0.05) {}
+        }
+        let room = side.pages.room();
+        anyhow::ensure!(
+            size <= room,
+            "the machine is to have {} MiB, and its servers have room for {}",
+            size >> 20,
+            room >> 20
+        );
+        home.size.store(size, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+/// How much memory this vmm has for itself, in bytes.
+fn taken() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("RssAnon:"));
+    let kib = line.and_then(|rest| rest.split_whitespace().next()?.parse::<u64>().ok());
+    kib.unwrap_or(0) << 10
 }
 
 impl Drop for Wide {

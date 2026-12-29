@@ -2,7 +2,9 @@
 //! machine by hand, on one server or on several.
 //!
 //!   portage-try ORDERS KERNEL DISK TAP ADDRESS CPUS MEMORY-MIB PATIENCE-SECONDS [WORDS OF THE KERNEL'S COMMAND LINE]
+//!   portage-try grow ORDERS MEMORY-MIB
 //!
+//! MEMORY-MIB is what the machine starts with; with `700-1500` it may grow to 1500 while it runs, which `grow` has it do.
 //! DISK is a file, or `storage:VOLUME` for a volume that the vmm's storage server serves. `VIRTAX_PORTAGE` says how much of
 //! the machine this server has at most, in MiB, and each server that lends with how much it does, such as
 //! `1400 10.0.0.2:7700,1400 10.0.0.3:7700,700`; `VIRTAX_PORTAGE_KEEP` a directory on this server's disk for what the others
@@ -14,13 +16,13 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use hyper_util::rt::TokioIo;
 use tokio::net::UnixStream;
-use tonic::transport::Endpoint;
+use tonic::transport::{Channel, Endpoint};
 use virtax_machine::proto as machine;
 use virtax_vmm::proof::Key;
 use virtax_vmm::vmm_client::VmmClient;
 use virtax_vmm::{
-    Assets, File, Fittings, KernelBoot, Lends, PauseRequest, ResumeRequest, StartRequest,
-    StopRequest, TakeRequest, Tap, Wide, fittings,
+    Assets, File, Fittings, KernelBoot, Lends, PauseRequest, ResizeRequest, ResumeRequest,
+    StartRequest, StopRequest, TakeRequest, Tap, Wide, fittings,
 };
 
 const DONE: &str = "portage-try: done";
@@ -50,9 +52,50 @@ fn lenders(said: &str) -> anyhow::Result<Wide> {
     })
 }
 
+/// The vmm that takes its orders at `orders`, once it answers.
+async fn vmm(orders: &str, patience: Duration) -> anyhow::Result<VmmClient<Channel>> {
+    let path = std::path::PathBuf::from(orders);
+    let began = Instant::now();
+    loop {
+        let path = path.clone();
+        let endpoint = Endpoint::from_static("http://vmm");
+        let connecting = endpoint.connect_with_connector(tower::service_fn(move |_| {
+            let path = path.clone();
+            async move { Ok::<_, std::io::Error>(TokioIo::new(UnixStream::connect(path).await?)) }
+        }));
+        match connecting.await {
+            Ok(channel) => return Ok(VmmClient::new(channel)),
+            Err(error) if began.elapsed() > patience => {
+                return Err(error).context("the vmm does not answer");
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+}
+
+/// Has the machine that runs have so many MiB, and says how many it has then.
+async fn grow(orders: &str, mib: &str) -> anyhow::Result<()> {
+    let mut vmm = vmm(orders, Duration::from_secs(5)).await?;
+    let began = Instant::now();
+    let memory = Some(mib.parse::<u64>()? << 20);
+    let asked = ResizeRequest { memory, cpus: None };
+    let busy = vmm.resize(asked).await?.into_inner();
+    let has = busy.holding.map_or(0, |machine| machine.memory >> 20);
+    println!(
+        "portage-try: the machine has {has} MiB after {:?}",
+        began.elapsed()
+    );
+    Ok(())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     let words: Vec<String> = std::env::args().skip(1).collect();
+    if let [what, orders, mib] = &words[..]
+        && what == "grow"
+    {
+        return grow(orders, mib).await;
+    }
     let [
         orders,
         kernel,
@@ -70,30 +113,15 @@ async fn main() -> anyhow::Result<()> {
         );
     };
     let patience = Duration::from_secs(patience.parse()?);
-    let path = std::path::PathBuf::from(orders);
-    let began = Instant::now();
-    let channel = loop {
-        let path = path.clone();
-        let endpoint = Endpoint::from_static("http://vmm");
-        let connecting = endpoint.connect_with_connector(tower::service_fn(move |_| {
-            let path = path.clone();
-            async move { Ok::<_, std::io::Error>(TokioIo::new(UnixStream::connect(path).await?)) }
-        }));
-        match connecting.await {
-            Ok(channel) => break channel,
-            Err(error) if began.elapsed() > patience => {
-                return Err(error).context("the vmm does not answer");
-            }
-            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
-        }
-    };
-    let mut vmm = VmmClient::new(channel);
+    let mut vmm = vmm(orders, patience).await?;
     let (_typing, typed) = tokio::sync::mpsc::channel(1);
     let mut console = vmm
         .console(tokio_stream::wrappers::ReceiverStream::new(typed))
         .await?
         .into_inner();
+    let (memory, most) = memory.split_once('-').unwrap_or((memory, memory));
     let (cpus, memory) = (cpus.parse::<u32>()?, memory.parse::<u64>()? << 20);
+    let most = most.parse::<u64>()? << 20;
     let volume = disk.strip_prefix("storage:");
     let wide = std::env::var("VIRTAX_PORTAGE").ok();
     let wide = wide.map(|said| lenders(&said)).transpose()?;
@@ -105,7 +133,7 @@ async fn main() -> anyhow::Result<()> {
             id: "portage-try".into(),
             cpus,
             memory,
-            most: Some(machine::Most { cpus, memory }),
+            most: Some(machine::Most { cpus, memory: most }),
             blocks: vec![machine::Block {
                 name: "root".into(),
                 volume: volume.unwrap_or("root").into(),
