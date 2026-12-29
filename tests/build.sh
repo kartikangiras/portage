@@ -33,7 +33,7 @@ fi
 echo "building virtax's monitor"
 (cd "$root" && cargo build --release --locked -p virtax-vmm)
 target=${CARGO_TARGET_DIR:-$root/target}
-install -m 755 "$target/release/virtax-vmm" "$target/release/wide-try" "$built/"
+install -m 755 "$target/release/virtax-vmm" "$target/release/portage-try" "$built/"
 
 if [ ! -f "$built/bzImage" ]; then
     echo "getting the guest kernel of virtax 0.1.24"

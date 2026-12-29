@@ -183,7 +183,7 @@ index 3f1543c9a..f7e51ad04 100644
  pub mod storage;
  pub mod vm;
 diff --git a/worker/vmm/src/main.rs b/worker/vmm/src/main.rs
-index 02d5178e1..33b37d6b7 100644
+index 02d5178e1..2d5c7bc84 100644
 --- a/worker/vmm/src/main.rs
 +++ b/worker/vmm/src/main.rs
 @@ -13,12 +13,20 @@ use virtax_vmm::{CLOSING, ENDING, SHUTTING};
@@ -219,7 +219,7 @@ index 02d5178e1..33b37d6b7 100644
 +        let _runtime = runtime.enter();
 +        let _telemetry = virtax_program::telemetry::init_vmm();
 +        let lent = virtax_vmm::proof::Key::told()
-+            .and_then(|key| virtax_vmm::vm::wide::lend::lend(at, flags.lend_mib << 20, key));
++            .and_then(|key| virtax_vmm::vm::portage::lend::lend(at, flags.lend_mib << 20, key));
 +        return match lent {
 +            Ok(()) => ExitCode::SUCCESS,
 +            Err(error) => {
@@ -245,7 +245,7 @@ index 02d5178e1..33b37d6b7 100644
      )
      .await;
 diff --git a/worker/vmm/src/orders.rs b/worker/vmm/src/orders.rs
-index d36d49cca..96b04477d 100644
+index d36d49cca..18c562157 100644
 --- a/worker/vmm/src/orders.rs
 +++ b/worker/vmm/src/orders.rs
 @@ -148,6 +148,7 @@ fn busy(held: &Held) -> proto::Busy {
@@ -265,7 +265,7 @@ index d36d49cca..96b04477d 100644
 +        let mut fittings = Fittings::try_from(request.fittings.unwrap_or_default())
              .map_err(|error| Status::invalid_argument(error.to_string()))?;
 +        #[cfg(target_arch = "x86_64")]
-+        crate::vm::wide::borrows(machine.memory.0, &mut fittings)
++        crate::vm::portage::borrows(machine.memory.0, &mut fittings)
 +            .map_err(|error| Status::failed_precondition(format!("{error:#}")))?;
          let assets = match taken_on(&fittings)? {
              Some(taken) => {
@@ -309,18 +309,18 @@ index 7892271e4..d310ef5eb 100644
      let starting_hung = Arc::new(AtomicBool::new(false));
      let (hung, kept, undone) = (
 diff --git a/worker/vmm/src/vm/mod.rs b/worker/vmm/src/vm/mod.rs
-index 7d38cbee2..e148a33a0 100644
+index 7d38cbee2..2b711fbbc 100644
 --- a/worker/vmm/src/vm/mod.rs
 +++ b/worker/vmm/src/vm/mod.rs
-@@ -9,6 +9,8 @@ pub mod processors;
+@@ -5,6 +5,8 @@ pub mod hotplug;
+ pub mod interrupts;
+ pub mod memory;
+ pub mod pci;
++#[cfg(target_arch = "x86_64")]
++pub mod portage;
+ pub mod processors;
  pub mod serial;
  pub mod vcpu;
- pub mod virtio;
-+#[cfg(target_arch = "x86_64")]
-+pub mod wide;
- 
- use std::fs::OpenOptions;
- use std::sync::{Arc, Mutex};
 @@ -139,7 +141,10 @@ pub enum Unresizable {
  }
  
@@ -328,7 +328,7 @@ index 7d38cbee2..e148a33a0 100644
 -    processors: Processors,
 +    /// The other server the machine lives on too, if any: let go of before all else of the machine.
 +    #[cfg(target_arch = "x86_64")]
-+    wide: Option<wide::Wide>,
++    wide: Option<portage::Wide>,
 +    processors: Arc<Processors>,
      root: Arc<Mutex<pci::Root>>,
      serial: Arc<Mutex<serial::Port>>,
@@ -350,7 +350,7 @@ index 7d38cbee2..e148a33a0 100644
 +            #[cfg(target_arch = "x86_64")]
 +            (None, _) if self.wide => {
 +                let (volume, queues) = (&block.volume, self.queues());
-+                let served = wide::served::Served::attach(storage, volume, &block.name, queues);
++                let served = portage::served::Served::attach(storage, volume, &block.name, queues);
 +                let lanes = served
 +                    .with_context(|| {
 +                        format!(
@@ -371,7 +371,7 @@ index 7d38cbee2..e148a33a0 100644
      giver: Arc<memory::Giver>,
 +    /// The memory laid out for two servers, when the machine is to live on two.
 +    #[cfg(target_arch = "x86_64")]
-+    laid: Option<wide::Laid>,
++    laid: Option<portage::Laid>,
      steps: Steps,
  }
  
@@ -386,8 +386,8 @@ index 7d38cbee2..e148a33a0 100644
 +                    matches!(backing, Backing::Plain) && room.memory == 0,
 +                    "a machine on two servers has plain memory, and none to grow into yet"
 +                );
-+                wide::carried::stay_when_idle(&vm)?;
-+                Some(wide::lay(&guest, asked)?)
++                portage::carried::stay_when_idle(&vm)?;
++                Some(portage::lay(&guest, asked)?)
 +            }
 +            None => None,
 +        };
@@ -424,7 +424,7 @@ index 7d38cbee2..e148a33a0 100644
          };
  
 +        #[cfg(target_arch = "x86_64")]
-+        let threads = laid.as_ref().map(wide::Laid::threads);
++        let threads = laid.as_ref().map(portage::Laid::threads);
 +        #[cfg(not(target_arch = "x86_64"))]
 +        let threads = None;
          let reporting = shape.reporting;
@@ -493,7 +493,7 @@ index 7d38cbee2..e148a33a0 100644
 +                )?);
 +                let spread = laid.spread(
 +                    &kvm,
-+                    wide::Machine {
++                    portage::Machine {
 +                        vm: vm.clone(),
 +                        processors: processors.clone(),
 +                        root: root.clone(),
@@ -548,7 +548,7 @@ index 7d38cbee2..e148a33a0 100644
                      arch::processor(&built.kvm, vcpu, u8::try_from(id)?, built.room.cpus, entry)?;
 +                    #[cfg(target_arch = "x86_64")]
 +                    if built.laid.is_some() {
-+                        wide::carried::show_plain(vcpu)?;
++                        portage::carried::show_plain(vcpu)?;
 +                    }
                  }
                  built.steps.mark("set");

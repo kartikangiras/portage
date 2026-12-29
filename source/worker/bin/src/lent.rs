@@ -1,6 +1,6 @@
 //! Memory that one worker lends to another's machines: a machine that does not
 //! fit into what its own worker has left lives on both then, its processors on
-//! one of the two at a time (`virtax_vmm::vm::wide`).
+//! one of the two at a time (`virtax_vmm::vm::portage`).
 
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
@@ -173,7 +173,7 @@ impl Shared {
 
 #[cfg(target_arch = "x86_64")]
 fn kept(total: u64, memory: u64) -> u64 {
-    virtax_vmm::vm::wide::kept(total, memory)
+    virtax_vmm::vm::portage::kept(total, memory)
 }
 
 #[cfg(not(target_arch = "x86_64"))]

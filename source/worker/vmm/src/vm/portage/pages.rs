@@ -887,7 +887,7 @@ impl Pages {
         let parts: Vec<_> = both.chunks_mut(part).map(Mutex::new).collect();
         std::thread::scope(|scope| {
             let looks = parts.iter().skip(1).map(|part| {
-                let name = String::from("virtax-wide-look");
+                let name = String::from("portage-look");
                 let looks = std::thread::Builder::new().name(name);
                 (part, looks.spawn_scoped(scope, move || look(part)))
             });

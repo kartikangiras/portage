@@ -133,18 +133,18 @@ def try_it(asked, lent):
         spread = {}
         if lent:
             lend = [BUILT / "virtax-vmm", "--lend", f"{LENDER}:7700", "--lend-mib", lent]
-            two.start(lend, "lender.txt", VIRTAX_WIDE_TRACE=str(LOGS / "trace-lender"))
+            two.start(lend, "lender.txt", VIRTAX_PORTAGE_TRACE=str(LOGS / "trace-lender"))
             time.sleep(0.5)
-            spread = {"VIRTAX_WIDE": f"{LENDER}:7700,{asked.home},{lent}"}
+            spread = {"VIRTAX_PORTAGE": f"{LENDER}:7700,{asked.home},{lent}"}
         monitor = one.start(
             [BUILT / "virtax-vmm", "--orders", LOGS / "orders.sock", "--assets", LOGS / "assets"],
             "monitor.txt",
-            VIRTAX_WIDE_SAID=str(LOGS / "said"),
-            VIRTAX_WIDE_TRACE=str(LOGS / "trace-home"),
+            VIRTAX_PORTAGE_SAID=str(LOGS / "said"),
+            VIRTAX_PORTAGE_TRACE=str(LOGS / "trace-home"),
         )
         words = [f"address={MACHINE}", f"fill={asked.fill}", f"seconds={asked.seconds}"]
         machine = one.start(
-            [BUILT / "wide-try", LOGS / "orders.sock", BUILT / "bzImage", LOGS / "disk.img", "tap0", MACHINE]
+            [BUILT / "portage-try", LOGS / "orders.sock", BUILT / "bzImage", LOGS / "disk.img", "tap0", MACHINE]
             + [asked.cpus, asked.machine, asked.seconds + 60, *words],
             "machine.txt",
             **spread,

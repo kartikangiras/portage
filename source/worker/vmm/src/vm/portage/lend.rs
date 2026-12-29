@@ -249,10 +249,10 @@ fn one(cross: TcpStream, listener: &TcpListener, most: u64, key: Key) -> anyhow:
     };
     let running = vec![
         laid.watch,
-        spawn("virtax-wide-leave", &side, Side::leaves)?,
-        spawn("virtax-wide-arrive", &side, Side::arrives)?,
-        spawn("virtax-wide-give", &side, Side::gives)?,
-        spawn("virtax-wide-call", &side, called)?,
+        spawn("portage-leave", &side, Side::leaves)?,
+        spawn("portage-arrive", &side, Side::arrives)?,
+        spawn("portage-give", &side, Side::gives)?,
+        spawn("portage-call", &side, called)?,
     ];
     let wide = Wide {
         side: side.clone(),

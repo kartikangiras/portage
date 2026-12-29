@@ -1,9 +1,9 @@
 //! Starts one machine through a vmm's orders, prints its console, and stops once it says it is done: for trying a
 //! machine by hand, on one server or on two.
 //!
-//!   wide-try ORDERS KERNEL DISK TAP ADDRESS CPUS MEMORY-MIB PATIENCE-SECONDS [WORDS OF THE KERNEL'S COMMAND LINE]
+//!   portage-try ORDERS KERNEL DISK TAP ADDRESS CPUS MEMORY-MIB PATIENCE-SECONDS [WORDS OF THE KERNEL'S COMMAND LINE]
 //!
-//! DISK is a file, or `storage:VOLUME` for a volume that the vmm's storage server serves. `VIRTAX_WIDE` names the server
+//! DISK is a file, or `storage:VOLUME` for a volume that the vmm's storage server serves. `VIRTAX_PORTAGE` names the server
 //! that lends and what each of the two gives, in MiB, such as `10.0.0.2:7700,1400,1400`; `WIDE_TRY_ASSETS` a directory
 //! to show to the machine.
 
@@ -22,13 +22,13 @@ use virtax_vmm::{
     TakeRequest, Tap, Wide, fittings,
 };
 
-const DONE: &str = "wide-try: done";
+const DONE: &str = "portage-try: done";
 
-/// The server that lends, as `VIRTAX_WIDE` names it: its address, and what each gives, in MiB.
+/// The server that lends, as `VIRTAX_PORTAGE` names it: its address, and what each gives, in MiB.
 fn lender(said: &str) -> anyhow::Result<Wide> {
     let words: Vec<&str> = said.split(',').collect();
     let [at, home, away] = words[..] else {
-        anyhow::bail!("VIRTAX_WIDE is ADDRESS:PORT,HOME-MIB,AWAY-MIB, not {said:?}");
+        anyhow::bail!("VIRTAX_PORTAGE is ADDRESS:PORT,HOME-MIB,AWAY-MIB, not {said:?}");
     };
     Ok(Wide {
         at: at.to_owned(),
@@ -54,7 +54,7 @@ async fn main() -> anyhow::Result<()> {
     ] = &words[..]
     else {
         anyhow::bail!(
-            "usage: wide-try ORDERS KERNEL DISK TAP ADDRESS CPUS MEMORY-MIB PATIENCE-SECONDS [WORDS]"
+            "usage: portage-try ORDERS KERNEL DISK TAP ADDRESS CPUS MEMORY-MIB PATIENCE-SECONDS [WORDS]"
         );
     };
     let patience = Duration::from_secs(patience.parse()?);
@@ -83,14 +83,14 @@ async fn main() -> anyhow::Result<()> {
         .into_inner();
     let (cpus, memory) = (cpus.parse::<u32>()?, memory.parse::<u64>()? << 20);
     let volume = disk.strip_prefix("storage:");
-    let wide = std::env::var("VIRTAX_WIDE").ok();
+    let wide = std::env::var("VIRTAX_PORTAGE").ok();
     let wide = wide.map(|said| lender(&said)).transpose()?;
     let nets = [("eth0", tap, address)]
         .into_iter()
         .filter(|(_, tap, _)| *tap != "-");
     vmm.take(TakeRequest {
         machine: Some(machine::Machine {
-            id: "wide-try".into(),
+            id: "portage-try".into(),
             cpus,
             memory,
             most: Some(machine::Most { cpus, memory }),
@@ -144,7 +144,7 @@ async fn main() -> anyhow::Result<()> {
     let started = Instant::now();
     vmm.start(StartRequest::default()).await?;
     println!(
-        "wide-try: the machine started after {:?}",
+        "portage-try: the machine started after {:?}",
         started.elapsed()
     );
     let mut seen = String::new();
@@ -189,13 +189,13 @@ async fn main() -> anyhow::Result<()> {
             let began = Instant::now();
             let paused = vmm.pause(PauseRequest::default()).await;
             println!(
-                "wide-try: paused after {:?}: {}",
+                "portage-try: paused after {:?}: {}",
                 began.elapsed(),
                 paused.is_ok()
             );
             tokio::time::sleep(Duration::from_secs(3)).await;
             let resumed = vmm.resume(ResumeRequest::default()).await;
-            println!("wide-try: goes on: {}", resumed.is_ok());
+            println!("portage-try: goes on: {}", resumed.is_ok());
             std::future::pending::<()>().await;
         }
     };
@@ -204,7 +204,7 @@ async fn main() -> anyhow::Result<()> {
         () = pausing => Ok(false),
     };
     println!(
-        "\nwide-try: {} after {:.1} s",
+        "\nportage-try: {} after {:.1} s",
         match done {
             Ok(true) => "the machine is done",
             Ok(false) => "the machine's console closed",
@@ -214,7 +214,7 @@ async fn main() -> anyhow::Result<()> {
     );
     if let Err(refused) = vmm.stop(StopRequest::default()).await {
         println!(
-            "wide-try: the vmm has nothing to stop: {}",
+            "portage-try: the vmm has nothing to stop: {}",
             refused.message()
         );
     }

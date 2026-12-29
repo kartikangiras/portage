@@ -288,9 +288,9 @@ struct Side {
     trace: Option<Mutex<std::fs::File>>,
 }
 
-/// The file `VIRTAX_WIDE_TRACE` names, for what each crossing was for and what it took.
+/// The file `VIRTAX_PORTAGE_TRACE` names, for what each crossing was for and what it took.
 fn trace() -> Option<Mutex<std::fs::File>> {
-    let path = std::env::var_os("VIRTAX_WIDE_TRACE")?;
+    let path = std::env::var_os("VIRTAX_PORTAGE_TRACE")?;
     let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -839,7 +839,7 @@ fn lay_as(
     let watch = {
         let (pages, side, stop) = (pages.clone(), side.clone(), stop.try_clone()?);
         std::thread::Builder::new()
-            .name("virtax-wide-memory".into())
+            .name("portage-memory".into())
             .spawn(move || watches(&pages, &side, &stop))?
     };
     Ok(Laid {
@@ -1081,20 +1081,20 @@ impl Laid {
         let touch = lock(&side.link.touch).try_clone()?;
         let running = vec![
             self.watch,
-            spawn("virtax-wide-leave", &side, Side::leaves)?,
-            spawn("virtax-wide-arrive", &side, Side::arrives)?,
-            spawn("virtax-wide-give", &side, Side::gives)?,
-            spawn("virtax-wide-touch", &side, move |side| {
+            spawn("portage-leave", &side, Side::leaves)?,
+            spawn("portage-arrive", &side, Side::arrives)?,
+            spawn("portage-give", &side, Side::gives)?,
+            spawn("portage-touch", &side, move |side| {
                 answers_touches(side, &touch, &buses, &serial, &endings)
             })?,
-            spawn("virtax-wide-call", &side, move |side| {
+            spawn("portage-call", &side, move |side| {
                 calls(side, &wakers);
                 Ok(())
             })?,
-            spawn("virtax-wide-clock", &side, move |side| {
+            spawn("portage-clock", &side, move |side| {
                 clocks(side, (now(), ahead, answered / 2.0))
             })?,
-            spawn("virtax-wide-say", &side, |side| {
+            spawn("portage-say", &side, |side| {
                 says(side);
                 Ok(())
             })?,
@@ -1246,7 +1246,7 @@ fn clocks(side: &Side, first: (f64, f64, f64)) -> anyhow::Result<()> {
 
 /// Says once a second how the machine lies on its two servers, while that changes.
 fn says(side: &Side) {
-    let into = std::env::var_os("VIRTAX_WIDE_SAID").map(std::path::PathBuf::from);
+    let into = std::env::var_os("VIRTAX_PORTAGE_SAID").map(std::path::PathBuf::from);
     let began = now();
     let mut last = 0;
     while lives(side) {
