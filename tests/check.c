@@ -98,10 +98,10 @@ static uint64_t seed_of(uint64_t page, uint64_t round)
     return page + (round << 32);
 }
 
-/* Waits while the machine has less than SPARE MiB of memory left: one that is given more as it runs goes on then. */
+/* Waits while a machine that grows as it runs has less than SPARE MiB of memory left: it goes on once it has more. */
 static void waits_for_memory(void)
 {
-    for (; !OVER; usleep(50000)) {
+    for (; getenv("grows") && !OVER; usleep(50000)) {
         FILE *says = fopen("/proc/meminfo", "r");
         char line[128];
         unsigned long left = ~0ul;
@@ -113,6 +113,34 @@ static void waits_for_memory(void)
         if (left / 1024 >= SPARE)
             return;
     }
+}
+
+/* Reads pages all over the memory again and again, some of them far more often than others, and writes every fourth anew: one
+ * in a hundred is what more than half of all is about. Every processor has pages of its own, and these lie side by side. */
+static void uses_unevenly(uint64_t id)
+{
+    uint64_t pages = memory.pages / memory.threads, random = mix(id + 1), nth;
+    uint32_t *round = calloc(pages, sizeof *round);
+
+    while (!OVER) {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        double place = (random >> 11) * 0x1p-53;
+        place *= place, place *= place, place *= place;
+        nth = (uint64_t)(place * pages) * 1000003 % pages;
+        uint64_t page = nth * memory.threads + id, *at = (uint64_t *)(memory.at + page * PAGE);
+        wrong(at, WORDS, seed_of(page, round[nth]), "page", page);
+        if (random % 4 == 0)
+            fill(at, WORDS, seed_of(page, ++round[nth]));
+        ADD(checked, PAGE);
+    }
+    for (nth = 0; nth < pages && READ(filled) == memory.pages * PAGE; nth++) {
+        uint64_t page = nth * memory.threads + id;
+        wrong((uint64_t *)(memory.at + page * PAGE), WORDS, seed_of(page, round[nth]), "page", page);
+        ADD(checked, PAGE);
+    }
+    free(round);
 }
 
 static void *works_on_memory(void *argument)
@@ -131,6 +159,10 @@ static void *works_on_memory(void *argument)
     while (__atomic_load_n(&memory.ready, __ATOMIC_RELAXED) < memory.threads)
         usleep(10000);
 
+    if (getenv("uneven")) {
+        uses_unevenly(id);
+        return NULL;
+    }
     while (!OVER) {
         for (page = from; page < end && !OVER; page++) {
             uint64_t *at = (uint64_t *)(memory.at + page * PAGE);
@@ -322,8 +354,8 @@ static int run(uint64_t mib, double seconds, int port, char *directory)
         passed = now() - began;
         if (passed - said >= 1) {
             said = passed;
-            printf("check: %.1f s, filled %lu MiB, checked %lu MiB, wrong bytes %lu\n", passed, READ(filled) >> 20,
-                   READ(checked) >> 20, READ(wrong));
+            printf("check: %.1f s, filled %lu MiB, checked %lu MiB, uses %lu, wrong bytes %lu\n", passed,
+                   READ(filled) >> 20, READ(checked) >> 20, READ(checked) / PAGE, READ(wrong));
         }
     }
     __atomic_store_n(&stop, true, __ATOMIC_RELAXED);
@@ -373,7 +405,7 @@ static int ask(const char *address, int port, double seconds)
     enum { MOST = 1 << 16 };
     static double took[MOST];
     static uint64_t at[BLOCK / 8];
-    double end = now() + seconds;
+    double end = now() + seconds, said = now(), most = 0;
     uint64_t random = 1234567, answered = 0, broken = 0;
     int with = -1;
 
@@ -397,6 +429,12 @@ static int ask(const char *address, int port, double seconds)
         }
         wrong(at, head.bytes / 8, OF_ANSWER + head.seed, "answer", answered);
         took[answered++ % MOST] = now() - began;
+        most = now() - began > most ? now() - began : most;
+        if (now() - said >= 1) {
+            said = now();
+            printf("ask: answers %lu, broken connections %lu, slowest %.0f ms, wrong bytes %lu\n", answered, broken,
+                   most * 1e3, READ(wrong));
+        }
         usleep(200000);
     }
     if (__atomic_load_n(&told, __ATOMIC_RELAXED) && with >= 0)
@@ -404,7 +442,7 @@ static int ask(const char *address, int port, double seconds)
     uint64_t kept = answered < MOST ? answered : MOST;
     qsort(took, kept, sizeof *took, by_length);
     printf("ask: the end, answers %lu, broken connections %lu, half within %.1f ms, slowest %.0f ms, wrong bytes %lu\n",
-           answered, broken, kept ? took[kept / 2] * 1e3 : 0, kept ? took[kept - 1] * 1e3 : 0, READ(wrong));
+           answered, broken, kept ? took[kept / 2] * 1e3 : 0, most * 1e3, READ(wrong));
     return READ(wrong) != 0;
 }
 

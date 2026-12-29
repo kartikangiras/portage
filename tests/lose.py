@@ -17,29 +17,15 @@ import subprocess
 import sys
 import time
 
-from servers import Machine, now, numbers, ready, tell
-
-KINDS = ("killed", "frozen", "cut off", "switched off")
+from servers import LOSSES, Machine, now, numbers, ready, tell
 
 
 def loses(machine, number, kind, away):
     """Loses the server for `away` seconds; when that was."""
-    server, lends = machine.servers[number - 1], machine.lends[number]
     at = now()
-    if kind == "frozen":
-        server.freeze(True)
-    if kind in ("cut off", "switched off"):
-        machine.cable(number, False)
-    if kind in ("killed", "switched off"):
-        lends.kill()
-        lends.wait()
+    machine.lose(number, kind)
     time.sleep(away)
-    if kind == "frozen":
-        server.freeze(False)
-    if kind in ("cut off", "switched off"):
-        machine.cable(number, True)
-    if kind in ("killed", "switched off"):
-        machine.lend(number)
+    machine.bring_back(number, kind)
     return at
 
 
@@ -73,11 +59,14 @@ def lose(asked):
                 print(f"server {number} does not lend again, or the machine is gone: see {machine.logs}")
                 return False
             time.sleep(lot.random() * asked.between)
-            kind = lot.choice(KINDS)
+            kind = lot.choice(LOSSES)
             lost.append((loses(machine, number, kind, lot.random() * 4), number, kind))
+            if machine.stands_still():
+                print(f"the machine has stood still for 30 s, after {len(lost)} losses: see {machine.logs}")
+                return False
             if time.time() - said >= 10:
                 said = time.time()
-                has = numbers(machine.last("machine.txt") or "")
+                has = numbers(([line for line in machine.lines("machine.txt") if line.startswith("check:")])[-1])
                 print(f"  {said - began:5.0f} s   lost {len(lost)} times, {has.get('checked', 0)} MiB checked, "
                       f"{has.get('wrong bytes', 0)} bytes wrong", flush=True)
         for number in range(2, asked.servers + 1):
@@ -98,7 +87,7 @@ def lose(asked):
 
 def report(machine, lost, told):
     """Prints how often each kind of loss was, and how long the machine stood still when its processors were there."""
-    kinds = ", ".join(f"{sum(kind == one for _, _, one in lost)} {kind}" for kind in KINDS)
+    kinds = ", ".join(f"{sum(kind == one for _, _, one in lost)} {kind}" for kind in LOSSES)
     print(f"  losses     {len(lost)}: {kinds}")
     noticed = []
     for line in machine.lines("trace-1"):

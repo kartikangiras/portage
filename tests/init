@@ -1,6 +1,6 @@
 #!/bin/busybox sh
-# The first program of the demo's machine, and all of its system beside Linux, busybox and check. `address`, `fill` and
-# `seconds` are words of the kernel's command line, which Linux hands to its first program.
+# The first program of the demo's machine, and all of its system beside Linux, busybox and check. `address`, `fill`,
+# `seconds`, `grows` and `uneven` are words of the kernel's command line, which Linux hands to its first program.
 /bin/busybox --install -s /bin
 export PATH=/bin
 mount -t proc proc /proc

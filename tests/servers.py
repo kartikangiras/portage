@@ -18,6 +18,9 @@ import time
 BUILT = pathlib.Path(__file__).resolve().parent / ".built"
 GROUPS = pathlib.Path("/sys/fs/cgroup")
 MACHINE, TAP = "10.77.0.2", "10.77.0.1"
+# How a server is lost: its lending program killed, its programs frozen, its cable pulled, or switched off, which is a pulled
+# cable and a killed program at once.
+LOSSES = ("killed", "frozen", "cut off", "switched off")
 
 
 def ip(*words):
@@ -40,6 +43,7 @@ def ready():
     if (os.cpu_count() or 1) < 2:
         sys.exit("this host has one processor, and each server needs one")
     (GROUPS / "cgroup.subtree_control").write_text("+memory +cpuset")
+    sys.stdout.reconfigure(line_buffering=True)
 
 
 class Server:
@@ -145,8 +149,28 @@ class Machine:
     def cable(self, number, plugged):
         ip("-n", self.servers[number - 1].name, "link", "set", "cable", "up" if plugged else "down")
 
-    def start(self, fill, seconds):
-        """Starts it with a program in it that works on `fill` MiB of its memory, and for so long on everything."""
+    def lose(self, number, how):
+        """Loses the server of that number, in one of LOSSES' ways."""
+        if how == "frozen":
+            self.servers[number - 1].freeze(True)
+        if how in ("cut off", "switched off"):
+            self.cable(number, False)
+        if how in ("killed", "switched off"):
+            self.lends[number].kill()
+            self.lends[number].wait()
+
+    def bring_back(self, number, how):
+        """Has it be there again, after it was lost so."""
+        if how == "frozen":
+            self.servers[number - 1].freeze(False)
+        if how in ("cut off", "switched off"):
+            self.cable(number, True)
+        if how in ("killed", "switched off"):
+            self.lend(number)
+
+    def start(self, fill, seconds, *words, **settings):
+        """Starts it with a program in it that works on `fill` MiB of its memory, and for so long on everything. `words` are
+        for that program, and `settings` for the machine's monitor."""
         for number in range(2, len(self.lent) + 2):
             self.lend(number)
         time.sleep(0.5)
@@ -159,8 +183,10 @@ class Machine:
             "monitor.txt",
             VIRTAX_PORTAGE_SAID=str(self.logs / "said"),
             VIRTAX_PORTAGE_TRACE=str(self.logs / "trace-1"),
+            **settings,
         )
-        words = [f"address={MACHINE}", f"fill={fill}", f"seconds={seconds}"]
+        words = [f"address={MACHINE}", f"fill={fill}", f"seconds={seconds}", *words]
+        words += ["grows=yes"] if self.most > self.size else []
         size = f"{self.size}-{self.most}"
         given = [self.logs / "orders.sock", BUILT / "bzImage", self.disk, "tap0", MACHINE, self.cpus, size]
         self.runs = one.start([BUILT / "portage-try", *given, seconds + 60, *words], "machine.txt", **spread)
@@ -197,6 +223,24 @@ class Machine:
         """What its monitor said last of where it lies."""
         line = self.last("said")
         return json.loads(line) if line else None
+
+    def stands_still(self, seconds=30):
+        """Whether the program in it, which says something every second, has said nothing for so long. What the monitor's
+        threads wait for is written down then."""
+        heard, was = self.last("machine.txt"), getattr(self, "heard", (None, 0))
+        if heard != was[0]:
+            self.heard = (heard, time.time())
+            return False
+        if time.time() - was[1] < seconds:
+            return False
+        with open(self.logs / "threads.txt", "w") as into:
+            for pid in (self.servers[0].group / "cgroup.procs").read_text().split():
+                for thread in pathlib.Path(f"/proc/{pid}/task").glob("*"):
+                    try:
+                        into.write(" ".join((thread / what).read_text().strip() for what in ("comm", "wchan", "syscall")) + "\n")
+                    except OSError:
+                        pass
+        return True
 
     def crossings(self):
         """How long each crossing took, in ms, from the processors' stop on one server to their start on the other. All
