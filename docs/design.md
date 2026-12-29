@@ -1,0 +1,162 @@
+# How Portage works, in detail
+
+This page is for whoever wants to check the design, or to change it. The [README](../README.md) says what Portage is and what it measured. All files named here lie in [`source/worker/vmm/src/vm/portage`](../source/worker/vmm/src/vm/portage).
+
+- [What it is made of](#what-it-is-made-of)
+- [Where a page is](#where-a-page-is)
+- [How a page comes](#how-a-page-comes)
+- [A crossing](#a-crossing)
+- [When the processors go](#when-the-processors-go)
+- [Losing a server](#losing-a-server)
+- [Pages that change places while the machine runs](#pages-that-change-places-while-the-machine-runs)
+- [Growing](#growing)
+- [Threads and locks](#threads-and-locks)
+- [What is checked, and how](#what-is-checked-and-how)
+
+## What it is made of
+
+A machine has a **home**, the server that it was started on, and other servers that **lend**. The home has the machine's devices, and a line to each of the others. Those know of the home alone. What one of them needs of another, the home brings it.
+
+All of the machine's processors run on one server at a time. This is the choice that everything else follows from. When several servers write at once, each write has to be agreed on over the network, and for that others changed the kernel, or wrote a hypervisor. When only one runs, no two copies of a page ever change at the same time. What changed has to travel at one moment only, when the processors do. So an ordinary process on an ordinary Linux can do it, with what KVM and userfaultfd offer.
+
+The price is that the processors cannot work in several places at once. The README says [what else it cannot do](../README.md#what-it-cannot-do-yet).
+
+## Where a page is
+
+Each server has the machine's whole memory laid out, and most of it is empty. The table in `pages.rs` says of every 4 KiB page which place it belongs to: the home, a server that lends, the disk, or nobody yet. A page can lie at a second place too, and then the server that brought it keeps a copy of what it was when both had the same.
+
+The memory is a file in RAM that is mapped twice. The machine and its devices reach it by the first mapping, which is registered with userfaultfd: whoever touches a page that is not there waits in the host's kernel, and the monitor is told. The monitor itself uses the second mapping, which never waits.
+
+Three things about a page can be asked at any time, and have to agree: what the table says, what lies in memory, and what the other place believes. Most of the hard mistakes were moments in which two of them did not.
+
+## How a page comes
+
+`Side::serve` hears that a thread waits for a page, and `Pages::choose` says what to do about it. If the page is another server's, the monitor either has the processors go there ([when](#when-the-processors-go)), or it asks for the page and up to 127 more: which ones follows from how that thread went through memory before.
+
+Asking and answering are separate. The thread that hears of a missing page writes its question and goes on to the next one. Another thread takes in the answers in the order of the questions, puts each page into memory in one step (`UFFDIO_COPY`), notes it down, and wakes whoever waited. So many pages can be on their way at once. The machine may write into one as soon as it lies in memory, which is before it is noted down. So what is kept as "what both had" is what came over the network, and not what lies in memory by then.
+
+A page that stayed the same for 64 crossings is sealed: the host's kernel tells of the first write into it (userfaultfd's write protection), and until then nobody compares it at a crossing.
+
+## A crossing
+
+```mermaid
+sequenceDiagram
+    participant H as Home
+    participant D as Home's disk
+    participant L as Lender
+    H->>H: stop processors, then devices
+    H->>H: wait for pages on their way
+    H->>H: find changed lines
+    H->>L: lines, processors, clocks
+    L->>L: apply all, set, run
+    Note over L: works, two seconds at most
+    L->>L: stop processors
+    L->>H: own pages it wrote
+    L->>H: lines, processors, clocks
+    H->>D: pages the lender wrote
+    H->>H: apply all, set
+    H->>H: devices go on, then processors
+```
+
+`Side::leave` and `Side::arrive` are the two halves. The order of the steps matters:
+
+1. **The processors stop first and the devices after them**, so that no device gets a new request that nobody hears of. A disk that polls its queue has told the driver to stop announcing requests. Such a driver is made to announce them again before the processors go (`left_undone` in [`monitor.patch`](../patches/monitor.patch)).
+2. **No page is brought from here on, and those on their way are waited for.** A page that arrived later would be older than what the processors do to it over there.
+3. **What changed is found by comparing**, 64 bytes at a time, on up to four threads. Only pages that lie at both places and are not sealed are looked at. Each side keeps at most 8,192 of the other's, however large the machine is, so a crossing does not take longer in a larger one.
+4. **What goes along is one message.** It says which lines changed, which pages are kept here no longer, what the machine asked of its devices, and the state of processors, interrupt controllers and clocks. The other side reads all of it before it applies any.
+
+On the way home, the pages of its own that the lender's processors wrote into go ahead of that message, whole. KVM notes which these are. The home gives them to its disk only once the message is there.
+
+The processors' state is what virtax carries when it moves a machine, less what both servers know anyway. Each processor's time stamp counter goes on from where it was, plus the time that the crossing took. For that the home compares its clock with each lender's twice a second, and both directions of a crossing use the same comparison, so that an error in it cancels. The machine is not offered the few features by which KVM writes into a machine's memory behind the processors' back, such as stolen time, because nobody would hear of these writes. ([`carried.rs`](../source/worker/vmm/src/vm/portage/carried.rs))
+
+## When the processors go
+
+Bringing a page takes about 0.3 ms, and going there and back takes as long as some dozens of these. [`hunger.rs`](../source/worker/vmm/src/vm/portage/hunger.rs) weighs the two. The processors go at once when each of them works through memory that lies over there. Otherwise they go when they have waited for as long as the way there and back takes, more than they can bear: one that works while the others idle, for half of the time.
+
+A trip can be in vain, since over there they may wait just as much for what is here. So each server tells the other how much was waited for during a stay. They stay where they wait for less, and each trip in vain makes the next one harder.
+
+They come home for four reasons: the machine asked something of a device, a packet came in, they need memory of the home's, or they have been away for two seconds or written a lot.
+
+## Losing a server
+
+The home keeps a file on its disk ([`keeper.rs`](../source/worker/vmm/src/vm/portage/keeper.rs)). It has every page that belongs to a lender, as it was when the processors last left that lender, or the page last left the home. So the home's memory and its disk together are the whole machine at any moment: as it is now while the processors are at home, and as it was when they left while they are away.
+
+```mermaid
+sequenceDiagram
+    participant O as Outside
+    participant H as Home
+    participant D as Home's disk
+    participant L as Lender
+    H->>L: processors go
+    L--xH: the lender dies
+    H->>H: give up what came of this stay
+    H->>H: its pages belong to the disk now
+    H->>H: go on from where they left
+    D->>H: pages, as they are needed
+    H->>O: the next packet
+```
+
+**Why nobody outside can tell.** While the processors are away, the machine's disk writes nothing and its network sends nothing, for both only work at home. What the machine prints is held back, too. So what was done over there has not left the machine when it is given up, and it is done once more at home. The machine's clock goes on, and to its kernel the lost seconds are one instruction that took long.
+
+**What has to hold for that:**
+
+- What a lender says of a stay counts as a whole or not at all. If its last words are cut short, all of the stay is given up.
+- What the disk has is neither older nor newer than the moment that the machine goes back to. A page that the machine changed at home and that then goes back to its lender is on the disk first, and only then is the lender told: if it turns out to be gone, the disk is what has the page.
+- What still waits to be written to the disk is read from where it waits. If the disk fails, that is noted, and the next loss ends the machine with that reason. It never goes on with a page that it is not sure of.
+
+**When a server counts as gone.** Its connections break at once when its program dies. A server that falls silent, frozen or cut off, is given up after two seconds at most: the home asks it for the time twice a second and waits 1.5 seconds for the answer. If it was only slow, that does no harm: it finds its connections closed, forgets the machine, and lends anew.
+
+**When it is back.** The home asks every second whether the address lends again. A lender always starts with nothing. It gets its part of the machine from the disk and from what lies at home, some pages at a time, while the machine runs.
+
+## Pages that change places while the machine runs
+
+The first version left each page where the machine had touched it first. Now a page that the processors need at home again and again becomes the home's own, and one of the home's that nothing used for long goes to the lender for it ([`busy.rs`](../source/worker/vmm/src/vm/portage/pages/busy.rs)). Neither has more or less memory than before.
+
+**What was not used.** Linux says neither to a process nor to KVM when a page was last used. So the monitor goes round the machine's memory and empties its own page tables, 2 MiB at a time. The memory stays where it is, and the kernel fills the tables in again as the machine reaches for it. What is not in them when the monitor comes round again was not used in between. It goes round only as far as there is a use for that: when a page was needed twice within a shorter time than half of what the next candidate has rested.
+
+**How a page goes while the machine may write into it:**
+
+1. It is noted as going. Nobody asks for it from now on.
+2. It is write-protected. Whoever writes into it waits.
+3. It is read, the lender is told that it is its own now, and the disk gets it.
+4. It is noted as the lender's.
+5. It is taken out of memory.
+6. Whoever waited goes on, finds it missing, and asks for it as for any other.
+
+Between 4 and 5 lies a mistake that only a long run found. The table said that the page was gone, while it still lay in memory. When a neighbour was needed at that moment, the page was asked for along with it, came, and was noted down as here. Then step 5 took it out of memory. From then on the table said "here", there was nothing, and the machine waited forever or read zeros. Now a page is not asked for before step 6.
+
+Pages that were brought home and are too many go back in the same way, up to 512 at a time. For these the processors stand still during steps 1 and 2. That takes less time than telling each processor of each page.
+
+## Growing
+
+virtax already grows a machine on its server with virtio-mem: the machine is shown an empty stretch of addresses, and its kernel is told in steps of 128 MiB that there is memory. Portage lays that stretch out on all servers from the start and watches it like the rest. When `vx machine resize` asks for more than the home has, the home first makes sure that the lenders are there and have the room, and then tells the machine. No page is moved for that: the machine touches the new memory, and it is made where there is room.
+
+## Threads and locks
+
+At home, one thread hears of missing pages, one has the processors leave, one has pages change places, one writes to the disk, and one looks for servers that lend again. For each line there are threads that take the processors in, take answers in, give pages, compare the clocks, and serve what the machine asks of its devices from there. They share four locks, always taken in this order:
+
+| Lock | Held |
+|---|---|
+| `crossing` | While the machine's memory changes hands: a crossing, an exchange, giving up a server |
+| `serving` | While one missing page is seen to |
+| `state` | For a moment, to read or change where the processors are |
+| the table in `Pages` | For a moment, to read or change where pages are |
+
+One rule was missing at first: **nobody holds `crossing` while something may be waiting for a page of a server that is gone.** Giving up that server takes `crossing`. If it is held by whoever waits for a disk to stand still, and the disk waits for that page, then all three wait forever. In the first long run, three machines of four came to a stop that way, after 34 to 168 lost servers. Now the lock is given back whenever processors or devices come to a stop or start again, and everything is looked at anew once it is taken again.
+
+## What is checked, and how
+
+**While it runs.** Whoever gets a message that does not fit what its table says gives the line up: pages for others than were asked for, processors that come from where they are not, lines of a page that is not at both. A lender that does not keep to the rules is a lost one.
+
+**Every order of events.** [`tests/orders.rs`](../tests/orders.rs) is this design once more, for one page, cut into the steps between which something else may happen. A server may die between any two of them. It walks through every order there is and checks that
+
+- the machine reads what it wrote last,
+- nobody asks a server for what it does not have,
+- a page whose lines travel is at both ends,
+- the machine can always go on.
+
+Then it does so again with each of 21 mistakes planted in it, and has to find each. The three mistakes that the long runs had found are among them.
+
+**The real code, in miniature.** The tests in `pages.rs` run two to four servers in one process, with the real tables and real userfaultfd. A machine that is only a program goes through its memory at random, 1.8 million steps in all. It crosses, has pages change places, and loses servers and gets them back. Every page that it reads is compared with what was last written there.
+
+**Whole machines.** [`tests/`](../tests) runs real ones, in which a program fills memory with numbers that follow from each page's place and age, writes files and answers over the network, and checks every byte that it reads back. [`lose.py`](../tests/lose.py) takes servers away from them meanwhile.
