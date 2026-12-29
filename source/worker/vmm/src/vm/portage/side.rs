@@ -76,8 +76,9 @@ pub enum Where {
     Leaving,
     /// They are on that server: nothing here touches the machine's memory.
     There(Place),
-    /// They are being set here, which touches the machine's memory too, and do not run yet.
-    Arriving,
+    /// They stand still here, or soon do, and go on here: they are being set here, which touches the machine's memory too,
+    /// or some of the pages here go back.
+    Still,
     Ended,
 }
 
@@ -315,7 +316,8 @@ pub struct Side {
     pub beside: Box<dyn Beside>,
     pub state: Mutex<State>,
     pub changed: Condvar,
-    /// Held while the processors leave, until what went with them is gone from here, and while they arrive.
+    /// Held while the machine's memory changes hands: from when the processors that leave stand still until what goes with
+    /// them is gone from here, while they arrive, and while pages change places or a server is given up.
     pub crossing: Mutex<()>,
     /// Held while a page is seen to: none is taken or brought once the processors are away.
     pub serving: Mutex<()>,
@@ -421,7 +423,7 @@ impl Side {
         line.cut();
         line.until(|_| true);
         let began = now();
-        let _crossing = lock(&self.crossing);
+        let crossing = lock(&self.crossing);
         let serving = lock(&self.serving);
         if line.gone.swap(true, Ordering::SeqCst) || self.ended() {
             return Ok(());
@@ -438,8 +440,9 @@ impl Side {
         drop(serving);
         count(&self.counts.lost, 1);
         let there = lock(&self.state).place == Where::There(line.with);
-        if there {
-            self.back()?;
+        match there {
+            true => self.back(crossing)?,
+            false => drop(crossing),
         }
         tracing::warn!(
             server = line.with,
@@ -458,7 +461,7 @@ impl Side {
 
     /// Has the processors go on here from where they left for a server that is lost. Their state is what it was then,
     /// and so is the memory here: nothing touched either.
-    fn back(&self) -> anyhow::Result<()> {
+    fn back(&self, crossing: MutexGuard<'_, ()>) -> anyhow::Result<()> {
         self.beside.undo()?;
         lock(&self.left_at).take();
         let cost = {
@@ -473,9 +476,18 @@ impl Side {
         };
         lock(&self.hunger).come(now(), cost);
         count(&self.counts.back, 1);
-        self.beside.again(Vec::new(), &|| self.processors.resume());
-        self.changed.notify_all();
+        self.goes_on(crossing, Vec::new());
         Ok(())
+    }
+
+    /// Has the devices go on, now that the processors are `Here`, and these once `touches` are done, which they asked of the
+    /// devices from where they were. Whoever has the crossing's lock gives it back for that: a device may need a page of a
+    /// server that is gone, and that one cannot be given up as long as anybody has it. The processors stay meanwhile.
+    fn goes_on(&self, crossing: MutexGuard<'_, ()>, touches: Vec<Touch>) {
+        self.hold(true);
+        drop(crossing);
+        self.beside.again(touches, &|| self.processors.resume());
+        self.hold(false);
     }
 
     /// Something here waits for a page.
@@ -498,7 +510,7 @@ impl Side {
                     stuck.push_back((fault, now()));
                     return Ok(());
                 }
-                Where::Leaving | Where::Arriving => false,
+                Where::Leaving | Where::Still => false,
                 // A processor that waited was called out of its wait as it left, and asks again when it is back.
                 Where::There(_) | Where::Ended => return Ok(()),
             };
@@ -752,34 +764,65 @@ impl Side {
         Ok(())
     }
 
+    /// Has the processors, which were `Here`, stand still; false when the machine ended over that. The crossing's lock must
+    /// not be held: a processor or a device may be waiting for a page of a server that is gone, and that server cannot be
+    /// given up as long as anybody has the lock.
+    fn stands_still(&self) -> bool {
+        if self.processors.pause() == Paused::Whole {
+            return !self.ended();
+        }
+        // The machine switched itself off, or a processor of it failed: whoever holds it is told already.
+        lock(&self.state).place = Where::Ended;
+        self.is_over();
+        false
+    }
+
+    /// The processors are `place` from now on; false when the machine ended meanwhile.
+    fn are(&self, place: Where) -> bool {
+        let mut state = lock(&self.state);
+        if state.place != Where::Ended {
+            state.place = place;
+        }
+        state.place == place
+    }
+
     /// Has some of the pages of `place`'s that are here be there alone again, when these are too many. False when they are
     /// not, or cannot go now.
     fn returns(&self, place: Place) -> Result<bool, Trouble> {
         if let Some(keeper) = &self.keeper {
             keeper.catches_up();
         }
-        let _crossing = lock(&self.crossing);
-        let Some(line) = self.may_move(place) else {
-            return Ok(false);
-        };
-        let pages = self.pages.leaving(place, BACK_AT_ONCE);
-        if pages.is_empty() {
+        {
+            let _crossing = lock(&self.crossing);
+            if self.may_move(place).is_none() || self.pages.leaving(place, 1).is_empty() {
+                return Ok(false);
+            }
+            self.are(Where::Still);
+        }
+        if !self.stands_still() {
             return Ok(false);
         }
-        // Whoever holds a machine that ends just now is told by itself.
-        let _ = self.processors.pause();
+        let _crossing = lock(&self.crossing);
+        let line = self.line(place);
+        // None of its pages is here any more if that server was lost meanwhile.
+        let pages = self.pages.leaving(place, BACK_AT_ONCE);
         let shut = self.pages.shut_guests(&pages);
+        if !self.are(Where::Here) {
+            return Ok(false);
+        }
         self.processors.resume();
+        self.changed.notify_all();
         shut?;
         let [changed, same, unkept] = self.pages.changed_guests(place, &pages);
+        // First the disk: that server may turn out to be gone, and then it is the disk that has them.
+        if let Some(keeper) = &self.keeper {
+            keeper.keep(vec![Piece::of(&unkept, &self.pages.pieces(&unkept))]);
+        }
         if let Some(line) = &line {
             let changed = Piece::of(&changed, &self.pages.pieces(&changed));
             let told = line.asks(None, |with| link::give_back(with, &changed, &same));
             told.inspect_err(|_| self.pages.stay(&pages))?;
             count(&self.counts.moved, changed.contents.len() as u64);
-        }
-        if let Some(keeper) = &self.keeper {
-            keeper.keep(vec![Piece::of(&unkept, &self.pages.pieces(&unkept))]);
         }
         self.pages.went_back(place, &pages);
         Ok(true)
@@ -956,7 +999,7 @@ impl Side {
                 loop {
                     match (state.place, state.asked) {
                         (Where::Ended, _) => return Ok(()),
-                        (Where::Here, Some(Why::Called)) => {
+                        (Where::Here, Some(Why::Called)) if state.held == 0 => {
                             let wait = state.since + state.cost * CALLED_AFTER - now();
                             if wait <= 0.0 {
                                 break Why::Called;
@@ -985,7 +1028,7 @@ impl Side {
     }
 
     fn leave(&self, why: Why) -> Result<(), Trouble> {
-        let _crossing = lock(&self.crossing);
+        let crossing = lock(&self.crossing);
         let began = now();
         let to = self.goal(why);
         let line = self.line(to);
@@ -1014,17 +1057,23 @@ impl Side {
             }
             state.since
         };
-        if self.processors.pause() == Paused::Ended {
-            // The machine switched itself off, or a processor of it failed: whoever holds it is told already.
-            lock(&self.state).place = Where::Ended;
-            self.is_over();
+        drop(crossing);
+        if !self.stands_still() {
             return Ok(());
         }
         let stopped = now();
         let undone = self.beside.still()?;
         let stilled = now();
+        let crossing = lock(&self.crossing);
+        if line
+            .as_ref()
+            .is_some_and(|line| line.gone.load(Ordering::SeqCst))
+        {
+            self.stay(crossing);
+            return Ok(());
+        }
         let Some(line) = line else {
-            self.tidy();
+            self.tidy(crossing);
             self.note(&format_args!(
                 "{began:.4} tidy stay_ms={:.1} stop_ms={:.1} still_ms={:.1} tidy_ms={:.1}",
                 (began - since) * 1e3,
@@ -1055,10 +1104,9 @@ impl Side {
         count(&self.counts.left, 1);
         count(&self.counts.stayed_us, ((began - since) * 1e6) as u64);
         count(&line.went, 1);
-        {
-            let mut state = lock(&self.state);
-            state.place = Where::There(to);
-            state.undone = undone;
+        lock(&self.state).undone = undone;
+        if !self.are(Where::There(to)) {
+            return Ok(());
         }
         self.changed.notify_all();
         drop(lock(&self.serving));
@@ -1113,7 +1161,7 @@ impl Side {
 
     /// Puts what is here of the disk's memory back, as far as it is too much, while the processors and the devices stand
     /// still; they go on then.
-    fn tidy(&self) {
+    fn tidy(&self, crossing: MutexGuard<'_, ()>) {
         {
             let _serving = lock(&self.serving);
             let changes = self.pages.leave(DISK);
@@ -1121,9 +1169,15 @@ impl Side {
             self.pages.forget(&changes.dropped);
             self.pages.seal(DISK);
         }
-        lock(&self.state).place = Where::Here;
-        self.beside.again(Vec::new(), &|| self.processors.resume());
-        self.changed.notify_all();
+        self.stay(crossing);
+    }
+
+    /// Has the processors, which were leaving, stay here after all.
+    fn stay(&self, crossing: MutexGuard<'_, ()>) {
+        lock(&self.state).went_for = None;
+        if self.are(Where::Here) {
+            self.goes_on(crossing, Vec::new());
+        }
     }
 
     /// Sends what goes with the processors: how many pages whole, and how many bytes in all.
@@ -1190,7 +1244,7 @@ impl Side {
     }
 
     fn arrive(&self, line: &Arc<Line>, message: &[u8], own: Vec<Piece>) -> Result<(), Trouble> {
-        let _crossing = lock(&self.crossing);
+        let crossing = lock(&self.crossing);
         // That server was given up meanwhile, and the processors went on here.
         if line.gone.load(Ordering::SeqCst) {
             return Ok(());
@@ -1239,7 +1293,7 @@ impl Side {
             if state.place == Where::Ended {
                 return Ok(());
             }
-            state.place = Where::Arriving;
+            state.place = Where::Still;
         }
         let kept = lock(&self.left_at).take();
         let mut carried = heard.carried;
@@ -1282,9 +1336,7 @@ impl Side {
         count(&self.counts.came, 1);
         let set = now();
         let touched = heard.touches.len();
-        self.beside
-            .again(heard.touches, &|| self.processors.resume());
-        self.changed.notify_all();
+        self.goes_on(crossing, heard.touches);
         self.note(&format_args!(
             "{read_at:.4} arrive {} from={} way_ms={:.1} pages_ms={:.1} set_ms={:.1} again_ms={:.1} touches={touched} changed={} own={}",
             self.name(),
