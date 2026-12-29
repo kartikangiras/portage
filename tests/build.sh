@@ -1,7 +1,7 @@
 #!/bin/bash
-# build.sh: makes all that run.py needs, in .built/: virtax 0.1.24 with Portage in it, of that the machine monitor, the guest
-# kernel of that release, and a disk with a small system for the machine. The first time takes some minutes, and nothing is
-# installed.
+# build.sh: makes all that the programs beside it need, in .built/: virtax 0.1.24 with Portage in it, of that the machine
+# monitor, the guest kernel of that release, and a disk with a small system for the machine. The first time takes some
+# minutes, and nothing is installed.
 #
 # It needs Ubuntu 24.04 or the like on x86-64, Rust (https://rustup.rs), and
 #   sudo apt install build-essential busybox-static curl e2fsprogs git iproute2 python3 xz-utils linux-headers-$(uname -r)
@@ -73,4 +73,4 @@ install -m 755 init "$system/init"
 rm -f "$built/disk.img"
 truncate -s 200M "$built/disk.img"
 mkfs.ext4 -q -E root_owner=0:0 -d "$system" "$built/disk.img"
-echo "done: sudo ./run.py"
+echo "done: sudo ./watch.py shows a machine, and sudo ./run.py checks one"
