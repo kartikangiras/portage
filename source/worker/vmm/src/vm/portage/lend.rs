@@ -60,6 +60,7 @@ pub fn lend(at: SocketAddr, most: u64, key: Key) -> anyhow::Result<()> {
     let listener = TcpListener::bind(at).with_context(|| format!("cannot listen at {at}"))?;
     // SAFETY: the handler touches nothing but two atomics.
     unsafe { libc::signal(libc::SIGUSR1, replaced as *const () as libc::sighandler_t) };
+    super::share_what_is_free();
     tracing::info!(%at, most_mib = most >> 20, "this server lends its memory and its processors");
     while !LAST.load(Ordering::SeqCst) {
         let cross = link::accept(&listener, key)?;

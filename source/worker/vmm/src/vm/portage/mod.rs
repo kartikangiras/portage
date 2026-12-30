@@ -214,8 +214,19 @@ fn holds(held: u64, more: u64, memory: u64, most: u64) -> anyhow::Result<u64> {
     Ok(most.min(held + left + more))
 }
 
+/// Has the threads of this program share what they take memory from. Each has its own else, and keeps as much there as it
+/// ever had at a time: beside a machine that takes nearly all of a server, that is too much.
+fn share_what_is_free() {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: it sets a number for the allocator.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
+}
+
 /// Lays the memory of a machine that starts out for several servers, `size` bytes when it is as large as it can grow.
 pub fn lay(guest: &GuestMemoryMmap, size: u64, ordered: Ordered) -> anyhow::Result<Laid> {
+    share_what_is_free();
     let home = ordered.home;
     let home = home.context("nobody said how much of the machine is here")?;
     anyhow::ensure!(
