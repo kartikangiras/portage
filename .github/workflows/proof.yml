@@ -1,0 +1,109 @@
+# Has GitHub's own servers do what the README says: walk through every order of events, run virtax's monitor with Portage in
+# it, start a machine that is bigger than its server, and take servers away from it a thousand times.
+name: Proof
+
+on:
+  push:
+    branches: [main]
+    paths: [source/**, patches/**, tests/**, .github/workflows/proof.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proof
+  cancel-in-progress: true
+
+jobs:
+  orders:
+    name: Every order of events
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustc -O --edition 2024 tests/orders.rs -o orders
+      - name: A machine on two servers
+        run: ./orders --writes 5 --losses 4
+      - name: A machine on three servers
+        run: ./orders --lenders 2 --writes 2 --losses 2
+
+  build:
+    name: Build it and test it
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Get what it is built with
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy build-essential busybox-static curl e2fsprogs git iproute2 python3 xz-utils "linux-headers-$(uname -r)"
+      - run: tests/build.sh
+      - name: Portage's own tests
+        run: |
+          sudo sysctl -q vm.unprivileged_userfaultfd=1
+          cd tests/.built/virtax
+          PATH=$PWD/../zig:$PATH cargo test --release --locked -p virtax-vmm --lib portage::
+      - uses: actions/upload-artifact@v7
+        with:
+          name: built
+          path: |
+            tests/.built/virtax-vmm
+            tests/.built/portage-try
+            tests/.built/check
+            tests/.built/bzImage
+            tests/.built/disk.img
+
+  machine:
+    name: A machine bigger than its server
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: built
+          path: tests/.built
+      - name: This server
+        run: |
+          chmod +x tests/.built/{virtax-vmm,portage-try,check}
+          lscpu | grep -E '^(Model name|CPU\(s\)|Virtualization)'; uname -r; free -h | head -2; ls -l /dev/kvm
+      - run: sudo ./run.py
+        working-directory: tests
+      - name: One that grows as it runs
+        run: sudo ./grow.py
+        working-directory: tests
+      - name: One whose memory comes to where it is used
+        run: sudo ./busy.py --cpus 2 --seconds 180
+        working-directory: tests
+      - name: One that no two of its three servers could hold
+        run: sudo ./run.py --servers 3 --machine 2400 --fill 2200
+        working-directory: tests
+      - name: One that loses two of its three servers again and again
+        run: sudo ./lose.py --servers 3 --times 100
+        working-directory: tests
+
+  losses:
+    name: 250 lost servers
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: built
+          path: tests/.built
+      - name: This server
+        run: |
+          chmod +x tests/.built/{virtax-vmm,portage-try,check}
+          lscpu | grep -E '^(Model name|CPU\(s\)|Virtualization)'; uname -r; free -h | head -2; ls -l /dev/kvm
+      - run: sudo ./lose.py --times 250 --seed ${{ matrix.part }}
+        working-directory: tests
+      - name: What became of each
+        if: always()
+        run: column -s, -t tests/.built/last-run/losses.csv || true
+      - name: What was written down
+        if: failure()
+        run: sudo tail -n 40 tests/.built/last-run/{monitor,machine,ask,lender-2,threads}.txt
