@@ -582,9 +582,9 @@ const THREAD_ID: u64 = 1 << 8;
 const INTO_SEALED: u64 = 1 << 1;
 const PAGEFAULT: u8 = 0x12;
 
-fn order<T>(fd: RawFd, what: libc::c_ulong, argument: &mut T) -> io::Result<()> {
+fn order<T>(faults: &OwnedFd, what: libc::c_ulong, argument: &mut T) -> io::Result<()> {
     // SAFETY: each of this module's calls passes the structure the named ioctl reads and writes, alive for the call.
-    match unsafe { libc::ioctl(fd, what, std::ptr::from_mut(argument)) } {
+    match unsafe { libc::ioctl(faults.as_raw_fd(), what, std::ptr::from_mut(argument)) } {
         result if result < 0 => Err(io::Error::last_os_error()),
         _ => Ok(()),
     }
@@ -934,13 +934,9 @@ impl Pages {
         })
     }
 
-    fn fd(&self) -> Option<RawFd> {
-        lock(&self.faults).as_ref().map(|faults| faults.as_raw_fd())
-    }
-
     pub fn wake(&self, page: u32, count: u32) {
-        if let Some(fd) = self.fd() {
-            let _ = order(fd, UFFDIO_WAKE, &mut self.host(page, count));
+        if let Some(fd) = self.faults() {
+            let _ = order(&fd, UFFDIO_WAKE, &mut self.host(page, count));
         }
     }
 
@@ -1067,7 +1063,7 @@ impl Pages {
     /// Makes the chunk of `page` this server's: the host gives its pages as they are touched. `by` knows of it: this
     /// server, or the other that asked for it.
     pub fn take(&self, page: u32, by: Place) -> io::Result<()> {
-        let fd = self.fd();
+        let fd = self.faults();
         let mut table = lock(&self.table);
         if !table.belongs(page, self.me, &[by]) {
             return Ok(());
@@ -1075,7 +1071,7 @@ impl Pages {
         let chunk = page / PER_CHUNK;
         if let Some(fd) = fd {
             order(
-                fd,
+                &fd,
                 UFFDIO_UNREGISTER,
                 &mut self.host(chunk * PER_CHUNK, PER_CHUNK),
             )?;
@@ -1087,11 +1083,11 @@ impl Pages {
     /// Has the host tell of `what` in `chunk` from now on, if it does not yet.
     fn watches(&self, table: &mut Table, chunk: u32, what: u64) -> io::Result<()> {
         let told = &mut table.told[chunk as usize];
-        let (true, Some(fd)) = (*told & what != what, self.fd()) else {
+        let (true, Some(fd)) = (*told & what != what, self.faults()) else {
             return Ok(());
         };
         let [at, size] = self.host(chunk * PER_CHUNK, PER_CHUNK);
-        order(fd, UFFDIO_REGISTER, &mut [at, size, *told | what, 0])?;
+        order(&fd, UFFDIO_REGISTER, &mut [at, size, *told | what, 0])?;
         *told |= what;
         Ok(())
     }
@@ -1128,7 +1124,7 @@ impl Pages {
     /// Puts `contents` where the pages from `page` on lie, as far as they are not here: each is here whole or not at
     /// all to whatever touches it. What waits for them is not told.
     fn copy(&self, page: u32, contents: &[u8]) -> io::Result<()> {
-        let Some(fd) = self.fd() else {
+        let Some(fd) = self.faults() else {
             return Ok(());
         };
         let mut left = contents;
@@ -1138,7 +1134,7 @@ impl Pages {
             let chunk = PER_CHUNK - page % PER_CHUNK;
             let [to, size] = self.host(page, chunk.min((left.len() / PAGE) as u32));
             let mut copy = [to, left.as_ptr().addr() as u64, size, DONT_WAKE, 0];
-            let done = match order(fd, UFFDIO_COPY, &mut copy) {
+            let done = match order(&fd, UFFDIO_COPY, &mut copy) {
                 Ok(()) => size,
                 Err(error) if error.raw_os_error() == Some(libc::EAGAIN) => {
                     copy[4].cast_signed().max(0).cast_unsigned()
@@ -1296,7 +1292,7 @@ impl Pages {
     /// Seals the pages shared with `place` that did not change here for long, once the processors are away: nothing
     /// writes into them then.
     pub fn seal(&self, place: Place) {
-        let (true, Some(fd)) = (self.seals, self.fd()) else {
+        let (true, Some(fd)) = (self.seals, self.faults()) else {
             return;
         };
         let mut table = lock(&self.table);
@@ -1316,7 +1312,7 @@ impl Pages {
                 continue;
             }
             let [at, size] = self.host(first, count as u32);
-            if order(fd, UFFDIO_WRITEPROTECT, &mut [at, size, SEAL]).is_err() {
+            if order(&fd, UFFDIO_WRITEPROTECT, &mut [at, size, SEAL]).is_err() {
                 continue;
             }
             for &page in run {
@@ -1368,9 +1364,9 @@ impl Pages {
             let broke = &mut table.broke[page as usize];
             *broke = (*broke + 1).min(BROKE_MOST);
         }
-        if let Some(fd) = self.fd() {
+        if let Some(fd) = self.faults() {
             let [at, size] = self.host(page, 1);
-            let _ = order(fd, UFFDIO_WRITEPROTECT, &mut [at, size, UNSEAL]);
+            let _ = order(&fd, UFFDIO_WRITEPROTECT, &mut [at, size, UNSEAL]);
         }
     }
 
@@ -1836,7 +1832,7 @@ fn watch(stretches: &[Stretch]) -> anyhow::Result<(OwnedFd, bool)> {
         }
         // SAFETY: the descriptor was just opened, and nothing else owns it.
         let faults = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
-        order(faults.as_raw_fd(), UFFDIO_API, &mut [UFFD_API, wants, 0])?;
+        order(&faults, UFFDIO_API, &mut [UFFD_API, wants, 0])?;
         Ok(faults)
     };
     let needs = MISSING_SHMEM | THREAD_ID;
@@ -1850,7 +1846,7 @@ fn watch(stretches: &[Stretch]) -> anyhow::Result<(OwnedFd, bool)> {
     let what = if seals { MISSING | WRITES } else { MISSING };
     for stretch in stretches {
         let mut register = [stretch.host as u64, stretch.size as u64, what, 0];
-        order(faults.as_raw_fd(), UFFDIO_REGISTER, &mut register)
+        order(&faults, UFFDIO_REGISTER, &mut register)
             .context("cannot watch the machine's memory")?;
     }
     Ok((faults, seals))

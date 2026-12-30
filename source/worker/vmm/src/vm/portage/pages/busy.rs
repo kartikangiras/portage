@@ -213,7 +213,7 @@ impl Pages {
     /// Has `pages`, which nothing used for long, stay as they are from here on: whoever writes into one waits until
     /// [`Pages::go`] or [`Pages::stay`]. What they are, but for those that are not this server's alone any more.
     pub fn shut(&self, pages: &[u32]) -> io::Result<Piece> {
-        let Some(fd) = self.fd() else {
+        let Some(fd) = self.faults() else {
             return Ok(Piece::of(&[], &[]));
         };
         let pages: Vec<u32> = {
@@ -228,7 +228,7 @@ impl Pages {
         };
         for run in pages.chunk_by(|page, next| *next == page + 1) {
             let [at, size] = self.host(run[0], run.len() as u32);
-            if let Err(error) = order(fd, UFFDIO_WRITEPROTECT, &mut [at, size, SEAL]) {
+            if let Err(error) = order(&fd, UFFDIO_WRITEPROTECT, &mut [at, size, SEAL]) {
                 self.stay(&pages);
                 return Err(error);
             }
@@ -309,7 +309,7 @@ impl Pages {
     /// Has the guests `pages` stay as they are from here on, as [`Pages::shut`] does, and takes them out of this process's
     /// tables. The processors stand still meanwhile: each of them would have to be told of each page otherwise.
     pub fn shut_guests(&self, pages: &[u32]) -> io::Result<()> {
-        let Some(fd) = self.fd() else {
+        let Some(fd) = self.faults() else {
             return Ok(());
         };
         {
@@ -322,7 +322,7 @@ impl Pages {
         for run in pages.chunk_by(|page, next| *next == page + 1) {
             let (first, count) = (run[0], run.len() as u32);
             let [at, size] = self.host(first, count);
-            let sealed = order(fd, UFFDIO_WRITEPROTECT, &mut [at, size, SEAL]);
+            let sealed = order(&fd, UFFDIO_WRITEPROTECT, &mut [at, size, SEAL]);
             if let Err(error) = sealed.and_then(|()| self.unmaps(first, count)) {
                 self.stay(pages);
                 return Err(error);
@@ -444,9 +444,9 @@ impl Pages {
     }
 
     fn unseals(&self, first: u32, count: u32) {
-        if let Some(fd) = self.fd() {
+        if let Some(fd) = self.faults() {
             let [at, size] = self.host(first, count);
-            let _ = order(fd, UFFDIO_WRITEPROTECT, &mut [at, size, UNSEAL]);
+            let _ = order(&fd, UFFDIO_WRITEPROTECT, &mut [at, size, UNSEAL]);
         }
     }
 }

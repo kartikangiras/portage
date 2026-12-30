@@ -720,6 +720,8 @@ impl Drop for Wide {
         if let Some(watch) = self.watch.take() {
             let _ = watch.join();
         }
+        // What still waits for a page of another server's goes on, so that its thread can end: one of those here may be among it.
+        side.pages.let_go();
         loop {
             // One of them may just have started another.
             let running = std::mem::take(&mut *lock(&side.running));
@@ -733,8 +735,6 @@ impl Drop for Wide {
                 line.cut();
             }
         }
-        // What still waits for a page of another server's goes on, so that its thread can end.
-        side.pages.let_go();
     }
 }
 

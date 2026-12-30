@@ -523,16 +523,16 @@ impl Side {
         };
         lock(&self.hunger).come(now(), cost);
         count(&self.counts.back, 1);
-        self.goes_on(crossing, Vec::new());
+        self.hold(true);
+        drop(crossing);
+        self.goes_on(Vec::new());
         Ok(())
     }
 
     /// Has the devices go on, now that the processors are `Here`, and these once `touches` are done, which they asked of the
-    /// devices from where they were. Whoever has the crossing's lock gives it back for that: a device may need a page of a
-    /// server that is gone, and that one cannot be given up as long as anybody has it. The processors stay meanwhile.
-    fn goes_on(&self, crossing: MutexGuard<'_, ()>, touches: Vec<Touch>) {
-        self.hold(true);
-        drop(crossing);
+    /// devices from where they were. The processors are held here until that is done, and nobody has the crossing's lock
+    /// meanwhile: a device may need a page of a server that is gone, and that one cannot be given up as long as anybody has it.
+    fn goes_on(&self, touches: Vec<Touch>) {
         self.beside.again(touches, &|| self.processors.resume());
         self.hold(false);
     }
@@ -1272,7 +1272,9 @@ impl Side {
     fn stay(&self, crossing: MutexGuard<'_, ()>) {
         lock(&self.state).went_for = None;
         if self.are(Where::Here) {
-            self.goes_on(crossing, Vec::new());
+            self.hold(true);
+            drop(crossing);
+            self.goes_on(Vec::new());
         }
     }
 
@@ -1391,6 +1393,9 @@ impl Side {
             }
             state.place = Where::Still;
         }
+        // KVM reaches into the machine's memory as some of what follows is set, and waits if the page is not here. It may be
+        // one of a server that is gone, and that one cannot be given up as long as anybody has the lock.
+        drop(crossing);
         let kept = lock(&self.left_at).take();
         let mut carried = heard.carried;
         let offset = line
@@ -1407,6 +1412,7 @@ impl Side {
                 return Ok(());
             }
             state.place = Where::Here;
+            state.held += 1;
             state.since = now();
             state.came += 1;
             state.from = Some(line.with);
@@ -1420,6 +1426,7 @@ impl Side {
             count(&self.counts.crossing_us, (cost * 1e6) as u64);
             (state.went_for.take(), state.cost)
         };
+        self.changed.notify_all();
         {
             let mut hunger = lock(&self.hunger);
             if let Some(page) = went_for
@@ -1433,7 +1440,7 @@ impl Side {
         let hunger = format!("{:?} {}", heard.verdict, lock(&self.hunger).says());
         let set = now();
         let touched = heard.touches.len();
-        self.goes_on(crossing, heard.touches);
+        self.goes_on(heard.touches);
         self.note(&format_args!(
             "{read_at:.4} arrive {} from={} {hunger} way_ms={:.1} pages_ms={:.1} set_ms={:.1} again_ms={:.1} touches={touched} changed={} own={}",
             self.name(),
