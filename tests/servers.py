@@ -6,12 +6,16 @@ do between hosts. Everything this makes is taken away again at the end; what the
 """
 
 import contextlib
+import ctypes
+import fcntl
 import json
+import mmap
 import os
 import pathlib
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -33,12 +37,37 @@ def now():
     return time.clock_gettime(time.CLOCK_MONOTONIC_RAW)
 
 
+def runs_machines():
+    """Whether this host's KVM can run the smallest machine there is, which writes to a port and does nothing else. Some of
+    GitHub's servers have a KVM that makes machines, and then refuses to run any."""
+    make, first, wide, memory_is, run, regs_are, sregs, sregs_are = (
+        0xAE01, 0xAE41, 0xAE04, 0x4020AE46, 0xAE80, 0x4090AE82, 0x8138AE83, 0x4138AE84)
+    kvm = os.open("/dev/kvm", os.O_RDWR)
+    vm = fcntl.ioctl(kvm, make, 0)
+    code = mmap.mmap(-1, 4096)
+    code[:2] = b"\xe6\x42"
+    at = ctypes.addressof(ctypes.c_char.from_buffer(code))
+    fcntl.ioctl(vm, memory_is, struct.pack("IIQQQ", 0, 0, 0x1000, 4096, at))
+    vcpu = fcntl.ioctl(vm, first, 0)
+    seen = mmap.mmap(vcpu, fcntl.ioctl(kvm, wide, 0))
+    # It starts where the code lies, not where a computer's firmware would.
+    starts = bytearray(fcntl.ioctl(vcpu, sregs, bytes(0x138)))
+    starts[:8], starts[12:14] = bytes(8), bytes(2)
+    fcntl.ioctl(vcpu, sregs_are, bytes(starts))
+    fcntl.ioctl(vcpu, regs_are, struct.pack("18Q", *[0] * 16, 0x1000, 2))
+    fcntl.ioctl(vcpu, run, 0)
+    stopped, writes_to_a_port = int.from_bytes(seen[8:12], "little"), 2
+    return stopped == writes_to_a_port
+
+
 def ready():
     """Ends the program if this host is not what it takes."""
     if os.geteuid() != 0:
         sys.exit("this makes control groups and network namespaces: start it with sudo")
     if not os.path.exists("/dev/kvm"):
         sys.exit("this host has no /dev/kvm")
+    if not runs_machines():
+        sys.exit("this host's KVM makes virtual machines, and refuses to run any")
     if not (BUILT / "disk.img").exists():
         sys.exit("run ./get.sh or ./build.sh first")
     if (os.cpu_count() or 1) < 2:
@@ -374,3 +403,7 @@ def tell(machine, end, told):
     print(f"  most used  {', '.join(most)}")
     print(f"  wrong      {bad} bytes")
     return bad == 0 and broken == 0
+
+
+if __name__ == "__main__":
+    print(f"runs_machines={'yes' if runs_machines() else 'no'}")
