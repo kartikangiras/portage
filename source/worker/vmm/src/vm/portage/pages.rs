@@ -1495,6 +1495,29 @@ impl Pages {
         wrote.filter(own).collect()
     }
 
+    /// Takes the pages that another place has, too, out of what was `written`, a bit for each page of each of the machine's
+    /// stretches of memory: how many these were.
+    pub fn but_shared(&self, written: &mut [Vec<u64>]) -> u64 {
+        let table = lock(&self.table);
+        let mut shared = 0;
+        for (stretch, written) in self.stretches.iter().zip(written) {
+            let first = (stretch.offset / PAGE) as u32;
+            for (at, word) in written.iter_mut().enumerate() {
+                let mut left = *word;
+                while left != 0 {
+                    let bit = left.trailing_zeros();
+                    left &= left - 1;
+                    let page = first + at as u32 * 64 + bit;
+                    if table.shares.iter().any(|share| share.has(page)) {
+                        *word &= !(1 << bit);
+                        shared += 1;
+                    }
+                }
+            }
+        }
+        shared
+    }
+
     /// Where `pages`, which are here, lie, as few pieces as they are: to be sent as they are now, while nothing here
     /// writes into them.
     pub fn pieces(&self, pages: &[u32]) -> Vec<io::IoSlice<'_>> {

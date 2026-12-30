@@ -8,7 +8,7 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
@@ -81,8 +81,10 @@ struct Log {
     vm: Arc<VmFd>,
     /// How large each slot is, in bytes.
     slots: Vec<usize>,
-    /// What was written as it was last looked at, and is not cleared yet.
+    /// What was written as it was last looked at, and is not cleared yet, but for what the home has, too: that is compared
+    /// whenever the processors leave, and never noted anew, for a note costs the machine a fault. How many pages that is.
     written: Mutex<Vec<Vec<u64>>>,
+    shared: AtomicU64,
 }
 
 /// The kernel's ioctl that forgets writes which were heard of (KVM_CLEAR_DIRTY_LOG), and what it takes.
@@ -112,6 +114,7 @@ impl Log {
             vm: vm.clone(),
             slots: slots.collect(),
             written: Mutex::default(),
+            shared: AtomicU64::default(),
         })
     }
 
@@ -126,7 +129,8 @@ impl Log {
     fn pages(&self) -> anyhow::Result<u64> {
         let looked = self.look()?;
         let words = looked.iter().flatten();
-        Ok(words.map(|word| u64::from(word.count_ones())).sum())
+        let written: u64 = words.map(|word| u64::from(word.count_ones())).sum();
+        Ok(written.saturating_sub(self.shared.load(Ordering::SeqCst)))
     }
 
     fn clear(&self) -> anyhow::Result<()> {
@@ -461,9 +465,11 @@ impl Beside for Away {
         let Some(log) = &self.log else {
             return Ok(Vec::new());
         };
-        let written = log.look()?;
+        let mut written = log.look()?;
         let slots = written.iter().enumerate();
         let wrote = pages.alone(slots.flat_map(|(slot, written)| pages.of_slot(slot, written)));
+        let shared = pages.but_shared(&mut written);
+        log.shared.store(shared, Ordering::SeqCst);
         *lock(&log.written) = written;
         Ok(wrote)
     }
