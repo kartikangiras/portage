@@ -189,6 +189,8 @@ pub struct Home {
     /// How large the machine is now, and whether it takes the servers that lend.
     size: AtomicU64,
     wanted: AtomicBool,
+    /// Why the last one that was asked and does not lend does not.
+    refused: Mutex<Option<String>>,
 }
 
 /// A machine that may live on several servers, as the vmm of each of them holds it.
@@ -265,6 +267,7 @@ impl Laid {
             room: self.home,
             size: AtomicU64::new(machine.size),
             wanted: AtomicBool::new(wanted),
+            refused: Mutex::default(),
         });
         // From here on whatever goes wrong ends the machine's threads, too.
         let wide = Wide {
@@ -337,7 +340,9 @@ fn seeks(side: &Arc<Side>, home: &Home) -> anyhow::Result<()> {
                     attends(side, &line, &home.devices)?;
                 }
                 Err(error) => {
-                    tracing::debug!(at = %hello.lends[at].at, error = format!("{error:#}"), "a server does not lend yet");
+                    let error = format!("{error:#}");
+                    tracing::debug!(at = %hello.lends[at].at, error, "a server does not lend yet");
+                    *lock(&home.refused) = Some(error);
                 }
             }
         }
@@ -667,17 +672,21 @@ impl Wide {
         let room = super::holds(here, taken(), most, home.room)?;
         side.pages.has_room(room);
         if size > room {
+            lock(&home.refused).take();
             home.wanted.store(true, Ordering::Relaxed);
             let until = link::now() + GROWS;
             while side.pages.room() < size && link::now() < until && side.lives(0.05) {}
         }
         let room = side.pages.room();
-        anyhow::ensure!(
-            size <= room,
-            "the machine is to have {} MiB, and its servers have room for {}",
-            size >> 20,
-            room >> 20
-        );
+        if size > room {
+            let why = lock(&home.refused).take();
+            anyhow::bail!(
+                "the machine is to have {} MiB, and its servers have room for {}{}",
+                size >> 20,
+                room >> 20,
+                why.map_or_else(String::new, |why| format!(": {why}"))
+            );
+        }
         home.size.store(size, Ordering::Relaxed);
         Ok(())
     }
