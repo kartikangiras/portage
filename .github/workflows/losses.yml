@@ -1,0 +1,47 @@
+# Takes ten thousand servers more away every four hours, with what GitHub's servers have built and tested last (tests/get.sh).
+# Each run has random numbers of its own, which follow from its number: none repeats another, and any can be done again.
+name: More lost servers
+
+on:
+  schedule:
+    - cron: "41 1-23/4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# It waits for the tests of a push, and gives way to those of the next one.
+concurrency:
+  group: proof
+  cancel-in-progress: false
+
+jobs:
+  losses:
+    name: 500 lost servers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Get what was built and tested
+        run: |
+          { sudo apt-get update -q; sudo apt-get install -qy busybox-static gdb; } > /dev/null
+          if ! tests/get.sh; then
+            echo "::notice title=500 lost servers::There is nothing to test yet: the tests of the last push have not all passed."
+            exit
+          fi
+          echo "there=yes" >> "$GITHUB_ENV"
+          lscpu | grep -E '^(Model name|CPU\(s\)|Virtualization)'; uname -r; free -h | head -2; ls -l /dev/kvm
+      - name: Whether this server can run virtual machines
+        id: server
+        if: env.there == 'yes'
+        run: sudo python3 tests/servers.py | tee -a "$GITHUB_OUTPUT"
+      - name: Lose a server, again and again
+        if: steps.server.outputs.runs_machines == 'yes'
+        run: .github/say.sh "500 lost servers, part ${{ matrix.part }} of 20" sudo tests/lose.py --times 500 --seed $((GITHUB_RUN_NUMBER * 100 + ${{ matrix.part }}))
+      - name: What became of each
+        if: always()
+        run: column -s, -t tests/.built/last-run/losses.csv || true
