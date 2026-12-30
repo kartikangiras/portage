@@ -112,7 +112,7 @@ sequenceDiagram
 
 The first version left each page where the machine had touched it first. Now a page that the processors need at home again and again becomes the home's own, and one of the home's that nothing used for long goes to the lender for it ([`busy.rs`](../source/worker/vmm/src/vm/portage/pages/busy.rs)). Neither has more or less memory than before.
 
-**What was not used.** Linux says neither to a process nor to KVM when a page was last used. So the monitor goes round the machine's memory and empties its own page tables, 2 MiB at a time. The memory stays where it is, and the kernel fills the tables in again as the machine reaches for it. What is not in them when the monitor comes round again was not used in between. It goes round only as far as there is a use for that: when a page was needed twice within a shorter time than half of what the next candidate has rested.
+**What was not used.** Linux does not tell a process when a page of its memory was last used. It can keep a note of that for root, but many kernels are built without it. So the monitor goes round the machine's memory, 2 MiB at a time. It empties its own page tables there and looks at them again later. The memory stays where it is, and the kernel fills the tables in again as the machine reaches for it: what is not in them by then was not used in between. Filling them in takes the machine's time, most of all where the server is a virtual machine itself, so only a sixteenth of the tables is empty at once. The monitor goes on only as far as there is a use for that: when a page was needed twice within a shorter time than half of what the next candidate has rested.
 
 **How a page goes while the machine may write into it:**
 

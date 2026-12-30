@@ -5,10 +5,12 @@
 //! does not matter where the machine touched its memory first. What it uses comes home, page by page, while it runs. What it
 //! needed once stays that place's, and goes back when there are too many of these, while the machine runs, too.
 //!
-//! What nothing used for long is found by going round: chunk by chunk, this process's own tables of the machine's memory are
-//! emptied. The memory stays where it is, and the host fills the tables in again as the machine reaches for it, within a
-//! microsecond or two and without telling anybody. What is not in them a round later was not used since.
+//! What nothing used for long is found by going round. Chunk by chunk, this process's own tables of the machine's memory are
+//! emptied, and looked at again later. The memory stays where it is, and the host fills the tables in again as the machine
+//! reaches for it, without telling anybody: what is not in them by then was not used since. Filling in a page takes a
+//! microsecond or two, but near a hundred where the host is a machine itself. So only a part of the tables is empty at a time.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
@@ -22,6 +24,8 @@ pub const AT_ONCE: usize = 64;
 pub const BACK_AT_ONCE: usize = 512;
 /// How long nothing may have used a page before it may go, at least.
 const REST: Duration = Duration::from_secs(2);
+/// Of how many chunks one waits with empty tables until it is looked at again.
+const PART: u32 = 16;
 /// How many chunks are looked at at most for one exchange: more is done the next time.
 const LOOKS: usize = 32;
 /// What a page's word in the host's tables says of it: that it is there.
@@ -31,9 +35,11 @@ const THERE: u64 = 1 << 63;
 pub struct Hand {
     /// The tables of this process, as the host shows them: a word for each page.
     tables: File,
-    /// The chunk that comes next, and when each one's tables were emptied.
+    /// The chunks whose tables were emptied and that are not looked at again yet, and when that was, the first one first.
+    emptied: VecDeque<(u32, Instant)>,
+    /// How many of them there are to be, and the chunk that comes next.
+    ahead: usize,
     chunk: u32,
-    emptied: Vec<Option<Instant>>,
     /// What was found and has not gone yet, and since when nothing used it.
     found: Vec<u32>,
     since: Instant,
@@ -43,8 +49,9 @@ impl Hand {
     pub fn new(pages: &Pages) -> io::Result<Self> {
         Ok(Self {
             tables: File::open("/proc/self/pagemap")?,
+            emptied: VecDeque::new(),
+            ahead: pages.total.div_ceil(PER_CHUNK).div_ceil(PART) as usize,
             chunk: 0,
-            emptied: vec![None; pages.total.div_ceil(PER_CHUNK) as usize],
             found: Vec::new(),
             since: Instant::now(),
         })
@@ -54,7 +61,8 @@ impl Hand {
     /// much longer. As long as that is not known, whatever is needed has it looked for.
     pub fn better(&self, ago: Duration) -> bool {
         let since = match self.found.is_empty() {
-            true => self.emptied[self.chunk as usize],
+            true if self.emptied.len() < self.ahead => None,
+            true => self.emptied.front().map(|(_, at)| *at),
             false => Some(self.since),
         };
         since.is_none_or(|since| ago * 2 < since.elapsed())
@@ -79,24 +87,41 @@ impl Hand {
         Ok(unused)
     }
 
-    /// Looks at the next chunk, and empties its tables. False when it is too early for that: they were just emptied.
+    /// Looks at the chunk whose tables were emptied first, and empties those of another; that alone as long as few are empty.
+    /// False when it is too early for that.
     fn goes_on(&mut self, pages: &Pages) -> io::Result<bool> {
-        let chunk = self.chunk;
-        let emptied = &mut self.emptied[chunk as usize];
-        if emptied.is_some_and(|at| at.elapsed() < REST) {
-            return Ok(false);
-        }
-        let was = emptied.replace(Instant::now());
-        self.chunk = (chunk + 1) % self.emptied.len() as u32;
-        let own = pages.own(chunk);
-        if own.is_empty() {
+        if self.emptied.len() < self.ahead && self.empties(pages)? {
             return Ok(true);
         }
-        if let Some(was) = was {
-            (self.found, self.since) = (self.unused(pages, &own)?, was);
+        let Some((chunk, at)) = self.emptied.front().copied() else {
+            return Ok(false);
+        };
+        if at.elapsed() < REST {
+            return Ok(false);
         }
-        pages.empties(chunk)?;
+        self.emptied.pop_front();
+        (self.found, self.since) = (self.unused(pages, &pages.own(chunk))?, at);
+        self.empties(pages)?;
         Ok(true)
+    }
+
+    /// Empties the tables of the next chunk that the home has something of. False when it is the first of those again.
+    fn empties(&mut self, pages: &Pages) -> io::Result<bool> {
+        let chunks = pages.total.div_ceil(PER_CHUNK);
+        let first = self.emptied.front().map(|(chunk, _)| *chunk);
+        for _ in 0..chunks {
+            let chunk = self.chunk;
+            if first == Some(chunk) {
+                break;
+            }
+            self.chunk = (chunk + 1) % chunks;
+            if !pages.own(chunk).is_empty() {
+                pages.empties(chunk)?;
+                self.emptied.push_back((chunk, Instant::now()));
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Those of `of` that are not in this process's tables: nothing used them since these were emptied. Those that have
@@ -479,17 +504,18 @@ mod tests {
         assert!(hand.better(Duration::from_secs(1000)));
         assert!(hand.finds(&pages, 10).unwrap().is_empty());
         assert!(hand.finds(&pages, 10).unwrap().is_empty());
-        let long_ago = |hand: &mut Hand| {
-            for emptied in &mut hand.emptied {
-                *emptied = emptied.map(|at| at.checked_sub(REST).unwrap());
+        let used = |page: &u32| page.is_multiple_of(7) || *page > 3 * PER_CHUNK;
+        let uses = |hand: &mut Hand| {
+            for page in (0..pages.total).filter(used) {
+                assert_eq!(read(at, page), page);
             }
+            let [(_, emptied)] = hand.emptied.make_contiguous() else {
+                panic!("one chunk of these few is enough at a time");
+            };
+            *emptied = emptied.checked_sub(REST).unwrap();
         };
         // Every page is what it was, and that it was read counts.
-        let used = |page: &u32| page.is_multiple_of(7) || *page > 3 * PER_CHUNK;
-        for page in (0..pages.total).filter(used) {
-            assert_eq!(read(at, page), page);
-        }
-        long_ago(&mut hand);
+        uses(&mut hand);
         let some = hand.finds(&pages, 10).unwrap();
         assert_eq!(some, [1, 2, 3, 4, 5, 6, 8, 9, 10, 11]);
         assert!(hand.better(REST * 2 / 5) && !hand.better(REST * 4 / 5));
@@ -499,9 +525,17 @@ mod tests {
         assert_eq!(needed(14), None);
         // One that is used after it was found stays, too.
         write(at, 12, 12);
-        let more = hand.finds(&pages, 2000).unwrap();
-        let unused = (13..pages.total).filter(|page| !used(page));
-        assert_eq!(more, unused.collect::<Vec<_>>());
+        let unused = |chunk: u32| {
+            let pages = (chunk * PER_CHUNK..(chunk + 1) * PER_CHUNK).filter(|page| !used(page));
+            pages.collect::<Vec<_>>()
+        };
+        assert_eq!(hand.finds(&pages, 2000).unwrap(), unused(0)[11..]);
+        // It goes on where nothing was looked at yet, and then from the beginning.
+        for chunk in [1, 2, 3, 0] {
+            assert!(hand.finds(&pages, 2000).unwrap().is_empty());
+            uses(&mut hand);
+            assert_eq!(hand.finds(&pages, 2000).unwrap(), unused(chunk));
+        }
         for page in 0..pages.total {
             assert_eq!(read(at, page), page);
         }
