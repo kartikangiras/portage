@@ -5,6 +5,7 @@ own. A cable (a veth pair) joins each server that lends to the machine's home, a
 do between hosts. Everything this makes is taken away again at the end; what the programs said stays in .built/last-run/.
 """
 
+import contextlib
 import json
 import os
 import pathlib
@@ -87,16 +88,17 @@ class Server:
         (self.group / "cgroup.freeze").write_text("1" if frozen else "0")
 
     def end(self):
+        """Kills all that runs here, and takes the server away. Answers whether everything was gone soon."""
+        until = time.time() + 20
         if self.group.exists():
             (self.group / "cgroup.kill").write_text("1")
-            for _ in range(100):
-                try:
-                    self.group.rmdir()
-                    break
-                except OSError:
-                    time.sleep(0.05)
+        while self.group.exists() and time.time() < until:
+            with contextlib.suppress(OSError):  # as long as something runs here
+                self.group.rmdir()
+            time.sleep(0.05)
         if (pathlib.Path("/run/netns") / self.name).exists():
             ip("netns", "del", self.name)
+        return not self.group.exists()
 
 
 def plain(line):
@@ -107,23 +109,29 @@ def plain(line):
 def threads(pid):
     """What each thread of a program does just now: how much it runs, where in the kernel it waits, and in which functions of
     the program, if there is gdb to say so."""
-    asks = ["gdb", "-p", pid, "-batch", "-ex", "thread apply all backtrace 12"]
-    said = subprocess.run(asks, capture_output=True, text=True).stdout if shutil.which("gdb") else ""
 
-    def ran():
-        paths = pathlib.Path(f"/proc/{pid}/task").glob("*")
-        stats = {path: (path / "stat").read_text().rpartition(")")[2].split() for path in paths}
-        return {path: (stat[0], int(stat[11]) + int(stat[12])) for path, stat in stats.items()}
+    def look():
+        seen = {}
+        for thread in pathlib.Path(f"/proc/{pid}/task").glob("*"):
+            with contextlib.suppress(OSError):  # it may just have ended
+                stat = (thread / "stat").read_text().rpartition(")")[2].split()
+                waits = [line.split()[-1].partition("+")[0] for line in (thread / "stack").read_text().splitlines()]
+                name = (thread / "comm").read_text().strip()
+                seen[int(thread.name)] = (name, stat[0], int(stat[11]) + int(stat[12]), waits)
+        return seen
 
-    before = ran()
+    before = look()
     time.sleep(1)
-    for thread, (state, ticks) in sorted(ran().items(), key=lambda one: int(one[0].name)):
-        runs = (ticks - before.get(thread, (state, ticks))[1]) * 100 // os.sysconf("SC_CLK_TCK")
-        waits = [line.split()[-1].partition("+")[0] for line in (thread / "stack").read_text().splitlines()]
-        its = said.partition(f"(LWP {thread.name})")[2].partition("\nThread ")[0]
+    after = look()
+    # One that waits for a page that never comes does not stop for gdb either, and then gdb waits, too.
+    asks = ["timeout", "-s", "KILL", "20", "gdb", "-p", pid, "-batch", "-ex", "thread apply all backtrace 12"]
+    said = subprocess.run(asks, capture_output=True, text=True).stdout if shutil.which("gdb") else ""
+    for thread, (name, state, ticks, waits) in sorted(after.items()):
+        runs = (ticks - before.get(thread, (name, state, ticks))[2]) * 100 // os.sysconf("SC_CLK_TCK")
+        its = said.partition(f"(LWP {thread})")[2].partition("\nThread ")[0]
         its = re.findall(r"^#\d+ +(?:0x\w+ in )?(.*?) \(", its, re.M)
-        its = [re.sub(r"\b\w+::(?=\w)", "", name)[:80] for name in its if "::" in name]
-        yield f"{(thread / 'comm').read_text().strip()} {state} {runs}% {' < '.join(waits[:3] + its[:4])}"
+        its = [re.sub(r"\b\w+::(?=\w)", "", one)[:80] for one in its if "::" in one]
+        yield f"{name} {state} {runs}% {' < '.join(waits[:3] + its[:4])}"
 
 
 def numbers(line):
@@ -301,6 +309,14 @@ class Machine:
         line = self.last("said")
         return json.loads(line) if line else None
 
+    def goes(self, patience=4):
+        """Waits until the machine's processors have just left its home for another server, or for so many seconds."""
+        until = time.time() + patience
+        with open(self.logs / "trace-1", "rb") as trace:
+            trace.seek(0, os.SEEK_END)
+            while time.time() < until and b" leave Home " not in trace.read():
+                time.sleep(0.0002)
+
     def stands_still(self, seconds=30):
         """Whether the program in it, which says something every second, has said nothing for so long."""
         heard = self.last("machine.txt")
@@ -336,9 +352,12 @@ class Machine:
         return end[0], told[0]
 
     def end(self):
-        for server in self.servers:
-            server.end()
+        """Kills everything and takes the servers away. A monitor that outlives that keeps its machine's memory for good, so
+        the test has failed then."""
+        stay = [str(number) for number, server in enumerate(self.servers, 1) if not server.end()]
         self.disk.unlink(missing_ok=True)
+        if stay:
+            sys.exit(f"on server {' and '.join(stay)} a program is still there 20 s after it was killed")
 
 
 def tell(machine, end, told):

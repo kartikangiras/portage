@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Loses a server that a virtax machine lives on, again and again, at random moments, and checks that the machine goes on.
+"""Loses a server that a virtax machine lives on, again and again, and checks that the machine goes on. Half of the time that
+is at a random moment, and half of the time just as the machine's processors are on their way to another server.
 
   sudo ./lose.py
   sudo ./lose.py --times 1000 --at-once 4
@@ -63,6 +64,8 @@ def lose(asked):
             if trouble := lends_again(machine, number):
                 return fails(machine, trouble, lost)
             time.sleep(lot.random() * asked.between)
+            if lot.random() < 0.5:
+                machine.goes()
             kind = lot.choice(LOSSES)
             lost.append((loses(machine, number, kind, lot.random() * 4), number, kind))
             if machine.stands_still():
