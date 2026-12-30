@@ -91,7 +91,7 @@ A machine trusts its hardware completely. If one byte of its memory is old, if i
 
 ## How well it is built
 
-The new code is a module of its own in virtax's monitor, with 4,174 lines and 1,058 lines of tests, and a smaller one in the worker, with 294 and 104. 24 of virtax's own files gain about 700 lines, where something has to ask the two. The one dependency that changed is tar2ext4: virtax takes it from a repository that is not public, and here its public original takes its place, so that anybody can build the worker. A machine that fits its server runs as before: all 317 of virtax's own tests of the monitor pass, on real KVM, and so do the 1,097 of the worker and the 347 of the installer.
+The new code is a module of its own in virtax's monitor, with 4,174 lines and 1,058 lines of tests, and a smaller one in the worker, with 294 and 104. 24 of virtax's own files gain about 700 lines, where something has to ask the two. A machine that fits its server runs as before: all 317 of virtax's own tests of the monitor pass, on real KVM, and so do the 1,097 of the worker and the 347 of the installer.
 
 | File in [`worker/vmm/src/vm/portage`](source/worker/vmm/src/vm/portage) | Lines | What it is for |
 |---|---|---|
