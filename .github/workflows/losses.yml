@@ -38,7 +38,14 @@ jobs:
       - name: Whether this server can run virtual machines
         id: server
         if: env.there == 'yes'
-        run: sudo python3 tests/servers.py | tee -a "$GITHUB_OUTPUT"
+        run: |
+          runs=$(sudo python3 tests/servers.py)
+          # Some run the smallest machine there is, and none that is set up as a computer.
+          if [ "$runs" = runs_machines=yes ] && [ -x tests/.built/unit-tests ]; then
+            sudo tests/.built/unit-tests --ignored --nocapture --test-threads 1 portage::carried > /tmp/first.txt 2>&1 || true
+            if grep -q 'is new, goes on in a program: false: Err("FailEntry' /tmp/first.txt; then runs=runs_machines=no; fi
+          fi
+          echo "$runs" | tee -a "$GITHUB_OUTPUT"
       - name: Lose a server, again and again
         if: steps.server.outputs.runs_machines == 'yes'
         run: .github/say.sh "500 lost servers, part ${{ matrix.part }} of 20" sudo tests/lose.py --times 500 --seed $((GITHUB_RUN_NUMBER * 100 + ${{ matrix.part }}))

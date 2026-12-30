@@ -115,7 +115,13 @@ jobs:
       - name: Whether it can run virtual machines
         id: server
         run: |
-          sudo python3 tests/servers.py | tee -a "$GITHUB_OUTPUT"
+          runs=$(sudo python3 tests/servers.py)
+          # Some run the smallest machine there is, and none that is set up as a computer.
+          if [ "$runs" = runs_machines=yes ]; then
+            sudo tests/.built/unit-tests --ignored --nocapture --test-threads 1 portage::carried > /tmp/first.txt 2>&1 || true
+            if grep -q 'is new, goes on in a program: false: Err("FailEntry' /tmp/first.txt; then runs=runs_machines=no; fi
+          fi
+          echo "$runs" | tee -a "$GITHUB_OUTPUT"
           if [ -d /sys/module/kvm_intel ]; then echo Y | sudo tee /sys/module/kvm_intel/parameters/dump_invalid_vmcs; fi
       - name: It cannot
         if: steps.server.outputs.runs_machines == 'no'
@@ -155,7 +161,7 @@ jobs:
           mkdir given
           cp -R LICENSE LICENSES given/
           cp built/virtax/NOTICE given/NOTICE-of-virtax
-          install -s -m 755 built/virtax-vmm built/portage-try built/check given/
+          install -s -m 755 built/virtax-vmm built/portage-try built/check built/unit-tests given/
           name=$(tests/get.sh --name)
           tar -C given -cJf "$name" .
           gh release view built > /dev/null 2>&1 || gh release create built --title "Ready to run" \
