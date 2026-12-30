@@ -140,6 +140,8 @@ struct Lender {
     copied: Option<Held>,
     /// The machine wrote into it since the processors came.
     wrote: bool,
+    /// The processors left, and the page is to go with what else went back, but is still in memory.
+    forgets: bool,
     said: Wire<Said>,
     answers: Wire<Answer>,
     /// What it asked the home for, and what the home gave.
@@ -157,6 +159,7 @@ const NEW: Lender = Lender {
     coming: false,
     copied: None,
     wrote: false,
+    forgets: false,
     said: Wire([None; 5]),
     answers: Wire([None; 5]),
     asks: false,
@@ -200,11 +203,12 @@ enum Mistake {
     ForgottenWithIt,
     NotGivenUp,
     FilledWithOld,
+    GivenAsItGoes,
 }
 
 use Mistake::*;
 
-const MISTAKES: [(Mistake, &str); 22] = [
+const MISTAKES: [(Mistake, &str); 23] = [
     (AskedAsItGoes, "a page is asked for again before it is out of memory"),
     (NotShut, "a page is given away while it can still be written into"),
     (ReadBeforeShut, "a page is read to be given away before it is shut"),
@@ -227,6 +231,7 @@ const MISTAKES: [(Mistake, &str); 22] = [
     (ForgottenWithIt, "a server is lost, and what was here of its memory is not the disk's"),
     (NotGivenUp, "a server that is lost is not given up before the devices stand still, and one waits for its page"),
     (FilledWithOld, "a server that is back is given what the disk had a moment ago"),
+    (GivenAsItGoes, "a server is given a page that it is still taking out of its memory"),
 ];
 
 type Wrong = &'static str;
@@ -587,7 +592,7 @@ impl Next<'_> {
     /// The processors come to a lender, or home from it.
     fn arrives(&mut self) -> Result<(), Wrong> {
         match self.from.at {
-            At::Going(to, changed, dropped) if self.from.lends[to].alive => {
+            At::Going(to, changed, dropped) if self.from.lends[to].alive && !self.from.lends[to].forgets => {
                 let there = &self.from.lends[to];
                 if (changed.is_some() || dropped) && there.both == Both::Not {
                     return Err("what comes to the lender is not at both");
@@ -661,7 +666,9 @@ impl Next<'_> {
     /// What a lender does with what it hears, and what the home does with what that asks.
     fn gives(&mut self, of: usize) -> Result<(), Wrong> {
         let there = &self.from.lends[of];
-        if there.alive && let Some(said) = there.said.first() {
+        // What it is given for its own waits until it took out of memory what the processors left behind there.
+        let waits = |said: &Said| there.forgets && matches!(said, Said::Have(_)) && !self.is(GivenAsItGoes);
+        if there.alive && let Some(said) = there.said.first().filter(|said| !waits(said)) {
             let wrong = match said {
                 Said::Ask | Said::Took => {
                     (there.memory.is_none() || !there.own).then_some("the lender is asked for what it does not have")
@@ -750,7 +757,6 @@ impl Next<'_> {
                     changed = (held != was).then_some(held);
                 }
                 let said = changed.filter(|_| !self.is(LinesLeftBehind));
-                let stays = self.is(StaysInMemory);
                 for goes in [false, true] {
                     if goes && (there.own || there.both == Both::Not) {
                         continue;
@@ -761,14 +767,21 @@ impl Next<'_> {
                             there.both = Both::Was(held);
                         }
                         if goes {
-                            there.both = Both::Not;
-                            there.memory = there.memory.filter(|_| stays);
+                            (there.both, there.forgets) = (Both::Not, true);
                         }
                         state.at = At::Back(of, own, said, goes);
                     });
                 }
             }
             _ => {}
+        }
+        if there.forgets {
+            let stays = self.is(StaysInMemory);
+            self.can("the lender takes the page out of memory", |state| {
+                let there = &mut state.lends[of];
+                there.memory = there.memory.filter(|_| stays);
+                there.forgets = false;
+            });
         }
         let left = !matches!(self.from.at, At::There(at) | At::LeavingThere(at) if at == of);
         if let Both::Was(was) = there.both && left && there.alive && there.memory == Some(was) {
@@ -786,6 +799,7 @@ impl Next<'_> {
         let free = home.tends == Tends::Not && !matches!(at, At::Still(_)) && !is_there;
         // The home waits until it is answered, and that is after all that was said before.
         let hears = there.alive && there.said.first().is_none() && there.answers.first().is_none();
+        let hears = hears && (!there.forgets || self.is(GivenAsItGoes));
         if of_disk && !self.here() && home.filling.is_none() {
             self.can("the home reads the page from its disk, for a lender", |state| {
                 state.home.filling = Some((state.home.disk, false));

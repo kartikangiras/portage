@@ -16,7 +16,7 @@ It is for the machine that has outgrown its server on a day when no bigger one i
 | A language model that fits in neither server | **5.2 tokens a second** on both, 6.3 on one server with room for it, 0.9 on one without |
 | A machine that writes all of its memory and checks every byte | 660 GiB read back in 7 minutes, **0 wrong bytes** |
 | A lending server that is lost at a random moment, 1,000 times | **0 wrong bytes**, 0 broken connections |
-| Every order in which things can happen to a page, on two servers and on three | 27.8 million states walked through, 22 of 22 planted mistakes found |
+| Every order in which things can happen to a page, on two servers and on three | 34.1 million states walked through, 23 of 23 planted mistakes found |
 | virtax's own tests of its machine monitor | all 326 pass with the change |
 
 [virtax's hackathon](https://virtax.dev/hackathon/) judges three things. In short:

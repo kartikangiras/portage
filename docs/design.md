@@ -160,6 +160,8 @@ One rule was missing at first: **nobody holds `crossing` while something may be 
 
 One place was left where the rule did not hold. KVM itself reaches into the machine's memory when a processor's clock is set, and that is while the processors arrive. A lender that lost its home in those few milliseconds was stuck: one thread had the lock and waited for the page, and the thread that brings pages waited for the lock. The machine went on at home, but that server never lent again. It took 188 lost servers on GitHub until one was lost at the wrong moment. So [`lose.py`](../tests/lose.py) now aims: half of the time it takes the server away just as the processors are on their way to it. With that the old code got stuck in five runs of five, after 3 to 69 lost servers.
 
+**A page may still be on its way out when it is given back.** When the processors leave a lender, some pages that it had borrowed go back with them, and a moment later the lender takes these out of its memory. By then the home may already have given it one of them again, this time for good. What had just come was thrown out with the old page, and the machine found zeros there. A language model's machine crashed that way, two seconds after its first question. Now a lender takes nothing in until it is done with what went back. With five more milliseconds between the two, the old code crashes within seconds, and the new one does not.
+
 **A monitor that is killed has to be gone.** When a machine doesn't end as it is asked to, virtax kills its monitor, and lets go of the machine's memory and disk once that is gone. But the kernel has vhost's thread finish what it was at even then. If that needed a page of another server's, it waited for good, for nobody brings pages any more, and the monitor stayed there with all of the machine's memory until the server was started anew. The kernel lets go of what a killed program had open from the highest number down. So the descriptor that the memory is watched with now has the highest number: with it goes the watching, and vhost's thread can end. [`stop.py`](../tests/stop.py) stops machines by force and checks that nothing of them stays.
 
 ## What is checked, and how
@@ -173,7 +175,7 @@ One place was left where the rule did not hold. KVM itself reaches into the mach
 - a page whose lines travel is at both ends,
 - the machine can always go on.
 
-Then it does so again with each of 22 mistakes planted in it, and has to find each. The three mistakes that the long runs had found are among them.
+Then it does so again with each of 23 mistakes planted in it, and has to find each. The four mistakes that long runs and large machines had found are among them.
 
 **The real code, in miniature.** The tests in `pages.rs` run two to four servers in one process, with the real tables and real userfaultfd. A machine that is only a program goes through its memory at random, 1.8 million steps in all. It crosses, has pages change places, and loses servers and gets them back. Every page that it reads is compared with what was last written there.
 
