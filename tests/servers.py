@@ -99,6 +99,33 @@ class Server:
             ip("netns", "del", self.name)
 
 
+def plain(line):
+    """A line that a program said, without its colours."""
+    return re.sub(r"\x1b\[[\d;]*m", "", line).strip()
+
+
+def threads(pid):
+    """What each thread of a program does just now: how much it runs, where in the kernel it waits, and in which functions of
+    the program, if there is gdb to say so."""
+    asks = ["gdb", "-p", pid, "-batch", "-ex", "thread apply all backtrace 12"]
+    said = subprocess.run(asks, capture_output=True, text=True).stdout if shutil.which("gdb") else ""
+
+    def ran():
+        paths = pathlib.Path(f"/proc/{pid}/task").glob("*")
+        stats = {path: (path / "stat").read_text().rpartition(")")[2].split() for path in paths}
+        return {path: (stat[0], int(stat[11]) + int(stat[12])) for path, stat in stats.items()}
+
+    before = ran()
+    time.sleep(1)
+    for thread, (state, ticks) in sorted(ran().items(), key=lambda one: int(one[0].name)):
+        runs = (ticks - before.get(thread, (state, ticks))[1]) * 100 // os.sysconf("SC_CLK_TCK")
+        waits = [line.split()[-1].partition("+")[0] for line in (thread / "stack").read_text().splitlines()]
+        its = said.partition(f"(LWP {thread.name})")[2].partition("\nThread ")[0]
+        its = re.findall(r"^#\d+ +(?:0x\w+ in )?(.*?) \(", its, re.M)
+        its = [re.sub(r"\b\w+::(?=\w)", "", name)[:80] for name in its if "::" in name]
+        yield f"{(thread / 'comm').read_text().strip()} {state} {runs}% {' < '.join(waits[:3] + its[:4])}"
+
+
 def numbers(line):
     """What a line of `check` says, such as {"filled": 1300, "wrong bytes": 0}."""
     return {what.strip(): int(number) for what, number in re.findall(r"([a-z ]+?) (\d+)(?=[ ,]|$)", line)}
@@ -109,15 +136,17 @@ class Machine:
 
     `memory` is what each server has for it, `home` what its own holds of it at most, `most` how large it may grow. `part`
     tells several of them on one host from each other, each on its share of the host's processors: it is (which, of how
-    many). Where there are fewer processors than servers, some of these share one."""
+    many). Where there are fewer processors than servers, some of these share one. One that `keeps` nothing has no copy of
+    what the others have, and ends with the first of them that is lost."""
 
-    def __init__(self, size, memory, home, lent, cpus=2, part=(0, 1), most=None):
+    def __init__(self, size, memory, home, lent, cpus=2, part=(0, 1), most=None, keeps=True):
         which, parts = part
-        self.size, self.home, self.lent, self.cpus = size, home, lent, cpus
+        self.size, self.home, self.lent, self.cpus, self.keeps = size, home, lent, cpus, keeps
         self.most = most or size
         self.logs = BUILT / ("last-run" if parts == 1 else f"last-run-{which}")
         shutil.rmtree(self.logs, ignore_errors=True)
         self.logs.mkdir()
+        self.heard, self.heard_to = (None, time.time()), 0
         self.servers, self.lends = [], {}
         mine = os.cpu_count() // parts
         each = max(1, mine // max(2, len(lent) + 1))
@@ -145,6 +174,43 @@ class Machine:
         trace = str(self.logs / f"trace-{number}")
         server = self.servers[number - 1]
         self.lends[number] = server.start(command, f"lender-{number}.txt", VIRTAX_PORTAGE_TRACE=trace)
+
+    def crash(self):
+        """What the machine's monitor said last of why it crashed, if it did."""
+        with open(self.logs / "monitor.txt", "rb") as said:
+            said.seek(self.heard_to)
+            new = said.read()
+        self.heard_to += len(new)
+        crash = re.search(r"the machine crashed.*reason=(.*)", plain(new.decode(errors="replace")))
+        return crash and f"the machine crashed: {crash[1]}"
+
+    def trouble(self):
+        """What ended by itself of what runs the machine, if anything did."""
+        if crash := self.crash():
+            return crash
+        programs = {"the machine's monitor": self.monitor}
+        programs |= {f"the program that lends on server {number}": lends for number, lends in self.lends.items()}
+        for name, program in programs.items():
+            if (code := program.poll()) is not None:
+                how = signal.strsignal(-code) if code < 0 else f"code {code}"
+                return f"{name} ended by itself: {how}"
+        return None if self.runs.poll() is None else f"the machine ended: {self.why()}"
+
+    def tells(self):
+        """Prints what is needed to find out why something went wrong: where each thread of each server is just now, and what
+        its programs said and wrote down last."""
+        for number, server in enumerate(self.servers, 1):
+            print(f"\nServer {number}{', where Linux killed a program for its memory' if server.killed() else ''}:")
+            for pid in (server.group / "cgroup.procs").read_text().split():
+                try:
+                    for thread in threads(pid):
+                        print(f"  {thread}")
+                except OSError as error:
+                    print(f"  the program {pid} is just ending: {error}")
+            names = ("monitor.txt", "trace-1") if number == 1 else (f"lender-{number}.txt", f"trace-{number}")
+            for name in names:
+                for line in self.lines(name)[-5:]:
+                    print(f"  {name}: {plain(line)[:260]}")
 
     def cable(self, number, plugged):
         ip("-n", self.servers[number - 1].name, "link", "set", "cable", "up" if plugged else "down")
@@ -177,7 +243,8 @@ class Machine:
         one, spread = self.servers[0], {}
         if self.lent:
             lends = [f"10.9.{number}.2:7700,{mib}" for number, mib in enumerate(self.lent, 2)]
-            spread = {"VIRTAX_PORTAGE": " ".join([str(self.home), *lends]), "VIRTAX_PORTAGE_KEEP": str(self.logs)}
+            spread = {"VIRTAX_PORTAGE": " ".join([str(self.home), *lends])}
+            spread |= {"VIRTAX_PORTAGE_KEEP": str(self.logs)} if self.keeps else {}
         self.monitor = one.start(
             [BUILT / "virtax-vmm", "--orders", self.logs / "orders.sock", "--assets", self.logs / "assets"],
             "monitor.txt",
@@ -235,22 +302,11 @@ class Machine:
         return json.loads(line) if line else None
 
     def stands_still(self, seconds=30):
-        """Whether the program in it, which says something every second, has said nothing for so long. What the monitor's
-        threads wait for is written down then."""
-        heard, was = self.last("machine.txt"), getattr(self, "heard", (None, 0))
-        if heard != was[0]:
+        """Whether the program in it, which says something every second, has said nothing for so long."""
+        heard = self.last("machine.txt")
+        if heard != self.heard[0]:
             self.heard = (heard, time.time())
-            return False
-        if time.time() - was[1] < seconds:
-            return False
-        with open(self.logs / "threads.txt", "w") as into:
-            for pid in (self.servers[0].group / "cgroup.procs").read_text().split():
-                for thread in pathlib.Path(f"/proc/{pid}/task").glob("*"):
-                    try:
-                        into.write(" ".join((thread / what).read_text().strip() for what in ("comm", "wchan", "syscall")) + "\n")
-                    except OSError:
-                        pass
-        return True
+        return time.time() - self.heard[1] >= seconds
 
     def crossings(self):
         """How long each crossing took, in ms, from the processors' stop on one server to their start on the other. All

@@ -3,11 +3,13 @@
 
   sudo ./lose.py
   sudo ./lose.py --times 1000 --at-once 4
+  sudo ./lose.py --no-copy
 
 Each time the server is one of these: its lending program killed, its programs frozen, its cable pulled, or switched off,
 which is a pulled cable and a killed program at once. It is back some seconds later, and may be lost again before it has all
-that it had. The machine works on its memory, its disk and its network all the while, and checks every byte. servers.py says
-what a server is here.
+that it had. The machine works on its memory, its disk and its network all the while, and checks every byte. With --no-copy its
+home keeps no copy of what the others have, and then it has to end with the first server that it loses. servers.py says what a
+server is here.
 """
 
 import argparse
@@ -31,14 +33,16 @@ def loses(machine, number, kind, away):
 
 
 def lends_again(machine, number, patience=60):
-    """Waits until the server lends to the machine again; whether it does."""
+    """Waits until the server lends to the machine again; what keeps it from that, if something does."""
     until = time.time() + patience
-    while time.time() < until and machine.runs.poll() is None:
+    while time.time() < until:
+        if trouble := machine.trouble():
+            return trouble
         said = machine.said()
         if said and any(one["server"] == number and one["there"] for one in said["lent"]):
-            return True
+            return None
         time.sleep(0.05)
-    return False
+    return f"server {number} does not lend again within {patience} s"
 
 
 def lose(asked):
@@ -56,30 +60,62 @@ def lose(asked):
         machine.ask(10**6)
         while len(lost) < asked.times:
             number = lot.randrange(2, asked.servers + 1)
-            if not lends_again(machine, number):
-                print(f"server {number} does not lend again, or the machine is gone: see {machine.logs}")
-                return False
+            if trouble := lends_again(machine, number):
+                return fails(machine, trouble, lost)
             time.sleep(lot.random() * asked.between)
             kind = lot.choice(LOSSES)
             lost.append((loses(machine, number, kind, lot.random() * 4), number, kind))
             if machine.stands_still():
-                print(f"the machine has stood still for 30 s, after {len(lost)} losses: see {machine.logs}")
-                return False
+                return fails(machine, "the machine has stood still for 30 s", lost)
             if time.time() - said >= 10:
                 said = time.time()
                 has = numbers(([line for line in machine.lines("machine.txt") if line.startswith("check:")])[-1])
                 print(f"  {said - began:5.0f} s   lost {len(lost)} times, {has.get('checked', 0)} MiB checked, "
                       f"{has.get('wrong bytes', 0)} bytes wrong", flush=True)
         for number in range(2, asked.servers + 1):
-            lends_again(machine, number)
+            if trouble := lends_again(machine, number):
+                return fails(machine, trouble, lost)
         time.sleep(5)
         results = machine.results() if machine.finish() else None
         if results is None:
-            print(f"the machine did not come to its end: see {machine.logs}")
-            return False
+            return fails(machine, "the machine did not come to its end", lost)
         well = tell(machine, *results)
         report(machine, lost, results[1])
         return well
+    finally:
+        machine.end()
+
+
+def fails(machine, trouble, lost):
+    """Says what went wrong, and after what."""
+    machine.tells()
+    last = f", the last of them server {lost[-1][1]}, {lost[-1][2]}," if lost else ""
+    print(f"\nAfter {len(lost)} losses{last} {trouble}. More of it is in {machine.logs}")
+    return False
+
+
+def ends(asked):
+    """Loses one server of a machine that keeps no copy of what lies there. Says whether the machine ended with it."""
+    machine = Machine(asked.machine, asked.server, asked.home, [asked.home] * (asked.servers - 1), asked.cpus, keeps=False)
+    lot = random.Random(asked.seed)
+    try:
+        machine.start(asked.fill, 10**6)
+        began = time.time()
+        while not machine.last("said") or not machine.said()["away_mib"]:
+            if machine.runs.poll() is not None or time.time() - began > 120:
+                print(f"the machine does not start: {machine.why()}\nmore of it is in {machine.logs}")
+                return False
+            time.sleep(0.2)
+        time.sleep(lot.random() * asked.between)
+        number, kind = lot.randrange(2, asked.servers + 1), lot.choice(LOSSES)
+        machine.lose(number, kind)
+        for _ in range(200):
+            if crash := machine.crash():
+                print(f"\n  Server {number} was {kind}, and the machine ended with it, as it has to: {crash}")
+                return True
+            time.sleep(0.1)
+        print(f"\n  Server {number} was {kind}, and the machine is still there 20 s later: this test sees nothing")
+        return False
     finally:
         machine.end()
 
@@ -133,9 +169,13 @@ def main():
     asks.add_argument("--cpus", type=int, default=2, help="the machine's processors")
     asks.add_argument("--between", type=float, default=4, help="the most seconds from a server's return to the next loss")
     asks.add_argument("--seed", type=int, default=1, help="where the random numbers start")
+    asks.add_argument("--no-copy", action="store_true", help="keep no copy of what the others have: it has to end then")
     asks.add_argument("--which", type=int, help=argparse.SUPPRESS)
     asked = asks.parse_args()
     ready()
+    if asked.no_copy:
+        print(f"A machine of {asked.machine} MiB on {asked.servers} servers, and no copy of what the others have.", flush=True)
+        sys.exit(0 if ends(asked) else 1)
     if asked.which is None and asked.at_once > 1:
         each = [asked.times // asked.at_once + (which < asked.times % asked.at_once) for which in range(asked.at_once)]
         same = [word for word in sys.argv[1:]]
