@@ -581,6 +581,8 @@ const THREAD_ID: u64 = 1 << 8;
 /// The flag of a fault that is a write into a sealed page.
 const INTO_SEALED: u64 = 1 << 1;
 const PAGEFAULT: u8 = 0x12;
+/// More descriptors than a monitor opens, and fewer than any host allows it.
+const HIGHEST: RawFd = 1_000;
 
 fn order<T>(faults: &OwnedFd, what: libc::c_ulong, argument: &mut T) -> io::Result<()> {
     // SAFETY: each of this module's calls passes the structure the named ioctl reads and writes, alive for the call.
@@ -1820,6 +1822,20 @@ fn whole_chunks(bytes: u64) -> u32 {
     u32::try_from(chunks * u64::from(PER_CHUNK)).unwrap_or(u32::MAX - PER_CHUNK)
 }
 
+/// Gives a descriptor a higher number than any other that a monitor has.
+///
+/// As a program is killed, the kernel lets go of what it had open from the highest number down. vhost's thread may wait for
+/// a page just then, and nobody brings it any more. It goes on once the memory is watched no longer, and the kernel waits for
+/// it before it lets go of vhost: with the lower number of the two, the monitor would never be gone, nor would its memory.
+fn first_to_go(faults: OwnedFd) -> OwnedFd {
+    // SAFETY: the descriptor is open, and the call touches no memory.
+    match unsafe { libc::fcntl(faults.as_raw_fd(), libc::F_DUPFD_CLOEXEC, HIGHEST) } {
+        // SAFETY: the descriptor was just opened, and nothing else owns it.
+        fd if fd >= 0 => unsafe { OwnedFd::from_raw_fd(fd) },
+        _ => faults,
+    }
+}
+
 /// Watches the machine's memory: from now on whatever touches a page that is not here waits. Answers whether the host
 /// can tell of writes into pages that are here, too.
 fn watch(stretches: &[Stretch]) -> anyhow::Result<(OwnedFd, bool)> {
@@ -1833,7 +1849,7 @@ fn watch(stretches: &[Stretch]) -> anyhow::Result<(OwnedFd, bool)> {
         // SAFETY: the descriptor was just opened, and nothing else owns it.
         let faults = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
         order(&faults, UFFDIO_API, &mut [UFFD_API, wants, 0])?;
-        Ok(faults)
+        Ok(first_to_go(faults))
     };
     let needs = MISSING_SHMEM | THREAD_ID;
     let (faults, seals) = match open(needs | TELLS_WRITES) {
