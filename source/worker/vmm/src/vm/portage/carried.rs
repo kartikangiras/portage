@@ -395,17 +395,23 @@ mod tests {
         let ahead = time(now() + 5.0, 1_000, 5_000);
         assert_eq!(ahead.now(1e9, &ahead), (1_000, 5_000));
     }
+
+    /// Halts, again and again.
+    const HALTS: [u8; 3] = [0xf4, 0xeb, 0xfd];
+    /// Writes to the port 0x42.
+    const WORKS: [u8; 2] = [0xe6, 0x42];
+    const AT: u64 = 0x1000;
+
     /// A machine of one processor, which is about to run `code`, a program's or its kernel's.
     struct One {
         kvm: Kvm,
         vm: VmFd,
         vcpu: VcpuFd,
-        _memory: memory::Made,
+        memory: memory::Made,
     }
 
     impl One {
         fn new(code: &[u8], program: bool) -> Self {
-            const AT: u64 = 0x1000;
             let kvm = Kvm::new().unwrap();
             let vm = kvm.create_vm().unwrap();
             stay_when_idle(&vm).unwrap();
@@ -443,11 +449,11 @@ mod tests {
                 kvm,
                 vm,
                 vcpu,
-                _memory: memory,
+                memory,
             }
         }
 
-        /// The port that it reaches for, or why it does not within a while.
+        /// The port that it writes to, or why it does not within a while.
         fn runs(mut self) -> (Self, Result<u16, String>) {
             extern "C" fn kicked(_: libc::c_int) {}
             // SAFETY: the handler does nothing: the signal ends KVM_RUN by itself.
@@ -459,7 +465,9 @@ mod tests {
             let running = std::thread::spawn(move || {
                 let did = match self.vcpu.run() {
                     Ok(VcpuExit::IoOut(port, _)) => Ok(port),
-                    other => Err(format!("{other:?}")),
+                    Err(error) if error.errno() == libc::EINTR => Err(String::from("nothing")),
+                    Ok(other) => Err(format!("{other:?}")),
+                    Err(error) => Err(error.to_string()),
                 };
                 (self, did)
             });
@@ -470,33 +478,96 @@ mod tests {
             }
             running.join().unwrap()
         }
+
+        /// What crosses of it, and when that was read.
+        fn leaves(&self, carrier: &Carrier) -> (Vec<u8>, Time) {
+            let mut carried = Vec::new();
+            let time = carrier.take_chips(&self.vm, &self.vcpu, &mut carried);
+            carrier.take(&self.vcpu, &mut carried).unwrap();
+            (carried, time.unwrap())
+        }
+
+        fn arrives(&self, carrier: &Carrier, (carried, time): &(Vec<u8>, Time)) {
+            let mut from = &carried[..];
+            let offset = carrier.set_chips(&self.vm, &mut from, time.read(), None);
+            carrier.set(&self.vcpu, &mut from, offset.unwrap()).unwrap();
+        }
+
+        /// Has it write to the port 0x43 in real mode, for an NMI.
+        fn nudged(self) -> (Self, Result<u16, String>) {
+            let memory = &self.memory.guest;
+            let handler = [0x00, 0x01, 0x00, 0x02];
+            memory.write_slice(&handler, GuestAddress(0x2008)).unwrap();
+            memory
+                .write_slice(&[0xe6, 0x43], GuestAddress(0x2100))
+                .unwrap();
+            memory.write_slice(&HALTS, GuestAddress(0x2200)).unwrap();
+            let segment = |base: u64, type_: u8| kvm_segment {
+                base,
+                limit: 0xffff,
+                selector: (base >> 4) as u16,
+                type_,
+                present: 1,
+                s: 1,
+                ..Default::default()
+            };
+            let mut sregs = self.vcpu.get_sregs().unwrap();
+            (sregs.cs, sregs.ss) = (segment(0x2000, 0xb), segment(0x3000, 0x3));
+            (sregs.ds, sregs.es) = (segment(0x2000, 0x3), segment(0x2000, 0x3));
+            (sregs.fs, sregs.gs) = (segment(0x2000, 0x3), segment(0x2000, 0x3));
+            (sregs.idt.base, sregs.idt.limit) = (0x2000, 0x3ff);
+            sregs.cr0 &= !1;
+            self.vcpu.set_sregs(&sregs).unwrap();
+            let mut regs = self.vcpu.get_regs().unwrap();
+            (regs.rip, regs.rsp, regs.rflags) = (0x200, 0x100, 1 << 1);
+            self.vcpu.set_regs(&regs).unwrap();
+            self.vcpu.nmi().unwrap();
+            self.runs()
+        }
     }
 
-    /// Each server's processor has halted at some time, or not. The state it is given is that of one that works.
+    /// The state that a processor is given is that of one that works, and has the processor work, whether it had halted here
+    /// or not. What else would have it do so is told where it does not.
     #[test]
     #[ignore = "needs /dev/kvm"]
     fn a_processor_that_had_halted_goes_on_with_what_it_is_given() {
-        const HALTS: [u8; 3] = [0xf4, 0xeb, 0xfd];
-        const REACHES_FOR_A_PORT: [u8; 2] = [0xe6, 0x42];
-        for program in [false, true] {
-            let there = One::new(&REACHES_FOR_A_PORT, program);
+        let mut all = Vec::new();
+        for (halted, program) in [(false, false), (false, true), (true, false), (true, true)] {
+            let there = One::new(&WORKS, program);
             let msrs = msrs(&there.kvm, &there.vcpu, None).unwrap();
-            let carrier = Carrier::of(msrs, hertz(&there.vcpu).unwrap());
-            let mut carried = Vec::new();
-            let time = carrier.take_chips(&there.vm, &there.vcpu, &mut carried);
-            let time = time.unwrap();
-            carrier.take(&there.vcpu, &mut carried).unwrap();
-
-            let (here, halted) = One::new(&HALTS, false).runs();
-            assert!(halted.is_err_and(|error| error.contains("EINTR") || error.contains("(4)")));
-            let memory = &here._memory.guest;
-            memory
-                .write_slice(&REACHES_FOR_A_PORT, GuestAddress(0x1000))
+            let mut carrier = Carrier::of(msrs, hertz(&there.vcpu).unwrap());
+            let left = there.leaves(&carrier);
+            let mut here = One::new(&HALTS, false);
+            let mut told = format!("halted: {halted}, in a program: {program}:");
+            if halted {
+                let (one, did) = here.runs();
+                here = one;
+                told += &format!(" {did:?},");
+            }
+            here.memory
+                .guest
+                .write_slice(&WORKS, GuestAddress(AT))
                 .unwrap();
-            let mut from = &carried[..];
-            let offset = carrier.set_chips(&here.vm, &mut from, time.read(), None);
-            carrier.set(&here.vcpu, &mut from, offset.unwrap()).unwrap();
-            assert_eq!(here.runs().1, Ok(0x42), "in a program: {program}");
+            here.arrives(&carrier, &left);
+            let (here, did) = here.runs();
+            told += &format!(" then {did:?}");
+            let works = did == Ok(0x42);
+            if !works {
+                let (here, again) = here.runs();
+                carrier.stays_halted = true;
+                here.arrives(&carrier, &left);
+                let (here, reset) = here.runs();
+                let (here, nudged) = here.nudged();
+                carrier.stays_halted = false;
+                here.arrives(&carrier, &left);
+                told += &format!(
+                    "; once more {again:?}; after an INIT {reset:?}; an NMI {nudged:?}, and then {:?}",
+                    here.runs().1
+                );
+            }
+            println!("{told}");
+            all.push((works, told));
         }
+        assert!(all.iter().all(|(works, _)| *works), "{all:#?}");
     }
 }
