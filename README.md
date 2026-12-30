@@ -1,6 +1,6 @@
 # Portage for virtax
 
-**A virtual machine bigger than its server.** Portage lets one [virtax](https://github.com/boxd-sh/virtax) machine live on two servers and use the memory of both. One line in the cluster file turns it on, and `vx` starts such a machine like any other. Linux, KVM and the system inside the machine stay as they are.
+**A virtual machine bigger than its server.** Portage lets one [virtax](https://github.com/boxd-sh/virtax) machine live on several servers and use the memory of all of them. It can grow onto another server while it runs, and when that server dies, it goes on. One line in the cluster file turns it on, and `vx` starts such a machine like any other. Linux, KVM and the system inside the machine stay as they are.
 
 In a portage, people carry a boat over land to the next water. Here the processors are carried from server to server, to where the memory is that they work on.
 
@@ -8,20 +8,22 @@ In a portage, people carry a boat over land to the next water. Here the processo
 
 It is for the machine that has outgrown its server on a day when no bigger one is free. Here it is a database. PostgreSQL holds 197 million accounts in memory, 31.5 GiB of them, and the larger of the two servers has 31.4 GiB in all. It worked on both for an hour. After every three minutes of transactions an audit read all of the accounts, and the books balanced every time.
 
-| Measured on two boxd machines, 28 and 29 December 2026 | |
+| Measured on two boxd machines, 28 to 30 December 2026 | |
 |---|---|
 | A database of 31.5 GiB on servers of 31.4 and 7.8 GiB | 6,169,068 transactions in an hour, 16 audits of all accounts, **0 wrong** |
 | The same machine without that line in the cluster file | refused by virtax: "no worker has room for the machine" |
 | Its transactions a second, between the audits | 2,285 on two servers, 5,517 on one server with a smaller database that fits |
 | A language model that fits in neither server | **5.2 tokens a second** on both, 6.3 on one server with room for it, 0.9 on one without |
 | A machine that writes all of its memory and checks every byte | 660 GiB read back in 7 minutes, **0 wrong bytes** |
-| virtax's own tests of its machine monitor | all 317 pass with the change |
+| A lending server that is lost at a random moment, 1,000 times | **0 wrong bytes**, 0 broken connections |
+| Every order in which things can happen to a page, on two servers and on three | 27.8 million states walked through, 22 of 22 planted mistakes found |
+| virtax's own tests of its machine monitor | all 326 pass with the change |
 
 [virtax's hackathon](https://virtax.dev/hackathon/) judges three things. In short:
 
 1. **[What it does with virtax](#what-it-does-with-virtax).** It changes virtax's own machine monitor and worker, so a machine that `vx` starts can be larger than any server of the cluster. It reuses what virtax already had for moving, pausing and storing machines.
-2. **[How hard the problem is](#how-hard-the-problem-is).** The processors, clocks and memory of a running machine change servers up to a few dozen times a second while its disk and network go on. No byte may be wrong, and the machine may not notice.
-3. **[How well it is built](#how-well-it-is-built).** It is one module with its own tests, and Linux and KVM need no change. virtax's own tests pass, the runs check every byte that they wrote, and a mistake planted on purpose is found.
+2. **[How hard the problem is](#how-hard-the-problem-is).** The processors, clocks and memory of a running machine change servers up to a few dozen times a second while its disk and network go on, and any server but the first may vanish at any moment. No byte may be wrong, and the machine may not notice.
+3. **[How well it is built](#how-well-it-is-built).** It is one module with its own tests, and Linux and KVM need no change. A program walks through every order of events and finds each mistake that is planted, [GitHub's servers](https://github.com/kartikangiras/portage/actions/workflows/proof.yml) lose servers in public with every change, and virtax's own tests pass.
 
 Then come the [results](#results), [how to run it](#run-it-yourself), [what is new](#what-is-new-here) and [what it cannot do yet](#what-it-cannot-do-yet).
 
@@ -29,7 +31,7 @@ Then come the [results](#results), [how to run it](#run-it-yourself), [what is n
 
 ![A drawing. The processors work through memory on server 1. They need memory that lies on server 2, cross to it, and take along only the lines that changed. A packet comes in on server 1, where the network stayed, and they go home.](docs/media/how-it-works.gif)
 
-All of the machine's processors run on one server at a time. Each 2 MiB of its memory belongs to one of the two servers: to the first that the machine touched it on, while that one has room.
+All of the machine's processors run on one server at a time. The machine starts on one of them, its home, and the others lend it memory. Every 4 KiB page belongs to one of the servers. One that is needed at home again and again becomes the home's, and one that nothing used for long goes away in exchange.
 
 When the processors need memory that lies on the other server, the monitor brings those pages to them. If waiting for the pages would take longer than going there, it stops the processors and starts them again on the other side. Pages that both sides need lie on both, and when the processors leave, only the 64-byte lines that changed go along.
 
@@ -37,11 +39,11 @@ When the processors need memory that lies on the other server, the monitor bring
 
 Going there pays because the memory is so much larger than what the processors carry. A language model reads all of itself for every token, and in the run [below](#a-language-model) at least 883 MiB of it lay on server 2. At 10 Gbit/s it takes 0.74 s to fetch them, so a machine that swapped to the other server's memory could not write even 1.4 tokens a second. The processors take 1.3 MiB there and back, in about 7 ms, and the model writes 5.2.
 
-Disk and network stay on the server where the machine was started, its home. What the machine asks of them takes the processors home, and so does a packet that comes in. To the machine, a crossing is one instruction that took long. Its kernel is virtax's own guest kernel, unchanged, and does not know of it.
+Disk and network stay on the server where the machine was started, its home. What the machine asks of them takes the processors home, and so does a packet that comes in. To the machine, a crossing is one instruction that took long. Its kernel is virtax's own guest kernel, unchanged, and does not know of it. [How it works, in detail](docs/design.md), goes through every step.
 
 ## What it does with virtax
 
-The change is in three of virtax's own programs. The machine monitor, `virtax-vmm`, lets a machine live on two servers. The worker starts one that way when it has to, and the installer takes one new line:
+The change is in three of virtax's own programs. The machine monitor, `virtax-vmm`, lets a machine live on several servers. The worker starts one that way when it has to, and the installer takes one new line:
 
 ```toml
 [[worker]]
@@ -51,7 +53,7 @@ at = "10.0.0.11"
 lend = { to = "worker-0", memory = "24GiB" }
 ```
 
-`virtax-install up` rolls it out like any other change. From then on virtax counts that memory as worker-0's: here `vx node get` said 35.1 GiB of a server that has 31.4. A machine that fits its server lives there whole, as before. One that does not is spread over both, and nobody has to ask for it.
+`virtax-install up` rolls it out like any other change. From then on virtax counts that memory as worker-0's: here `vx node get` said 35.1 GiB of a server that has 31.4. Several workers may lend to the same one. A machine that fits its server lives there whole, as before. One that does not is spread, and nobody has to ask for it. `vx machine resize` gives a running machine more than its server has.
 
 ![A terminal. vx refuses a machine of 33.5 GiB, for server 1 has 31.4. One line is added to the cluster file and rolled out, vx node get says 35.1 GiB, and the same machine runs.](docs/media/vx.gif)
 
@@ -69,7 +71,7 @@ After that `vx machine list`, `exec`, `logs`, `pause`, `resume` and `stop` do wh
 | Monitors that outlive their worker | The lending one does too, so the worker's own program can be restarted on either server while the machine runs |
 | Control plane, storage server and network | Run as they were released |
 
-virtax also says no where it has to. Moving, capturing or resizing a machine that is spread is refused with a reason, and the machine runs on. A machine that even both servers cannot hold is refused before it starts, and so is any other one beside a machine that was given all that was left.
+virtax also says no where it has to. Moving or capturing a machine that is spread is refused with a reason, and the machine runs on. A machine that even all servers together cannot hold is refused before it starts, and so is any other one beside a machine that was given all that was left.
 
 ## How hard the problem is
 
@@ -87,23 +89,27 @@ A machine trusts its hardware completely. If one byte of its memory is old, if i
 
 **Going costs time, and so does waiting.** Bringing one page takes about 0.3 ms and a crossing takes 4 to 28 ms, so a wrong guess is expensive either way. The processors go at once when all of them work through memory that lies over there. Otherwise they go when they have waited for as long as the way there and back takes. When a trip was in vain, the next one has to wait longer. With several processors a trip can help one and stop the others. Weighing that took a language model on four processors from as little as 1 token a second to 12. The database asked for more. It picks its accounts at random, so its processors wait on either server. The first rule kept them too long on the one that holds less, fetched each block in two halves, and took what an audit had read through for work long after it. Now each server tells the other how much they waited there, they stay where they wait for less, and a trip in vain wipes out what spoke for it. That took the database from 1,270 transactions a second to 2,285. ([`hunger.rs`](source/worker/vmm/src/vm/portage/hunger.rs))
 
-**A lost server must end it cleanly.** The machine needs both servers, so it ends when either is lost. If the lending program dies, that is reported at once, and if the cable is cut, after ten seconds of silence. virtax then says that the machine's two servers lost each other, and the monitor itself runs on.
+**A server can die at any moment.** The home keeps a file with all that the others have, as it was when the processors last came home, which they do every two seconds at least. If a server dies while they are there, they go on from where they left home. Nobody outside saw the time in between, because the disk and the network only ever work at home. So all that a lending server says of a stay is taken in at once or not at all, and no lock may be held while anything waits for a page of a server that is gone. The first version did that, and in the first long run three machines of four came to a stop. A server that is back is taken in again by itself. ([`side.rs`](source/worker/vmm/src/vm/portage/side.rs), [`keeper.rs`](source/worker/vmm/src/vm/portage/keeper.rs))
 
 ## How well it is built
 
-The new code is a module of its own in virtax's monitor, with 4,174 lines and 1,058 lines of tests, and a smaller one in the worker, with 294 and 104. 24 of virtax's own files gain about 700 lines, where something has to ask the two. A machine that fits its server runs as before: all 317 of virtax's own tests of the monitor pass, on real KVM, and so do the 1,097 of the worker and the 347 of the installer.
+The new code is a module of its own in virtax's monitor, with 7,600 lines and 2,100 lines of tests, and a smaller one in the worker, with 340 and 140. 63 of virtax's own files gain about 1,000 lines, where something has to ask the two. A machine that fits its server runs as before: all 326 of virtax's own tests of the monitor pass, on real KVM, and so do the 1,097 of the worker and the 362 of the installer.
 
 | File in [`worker/vmm/src/vm/portage`](source/worker/vmm/src/vm/portage) | Lines | What it is for |
 |---|---|---|
-| [`pages.rs`](source/worker/vmm/src/vm/portage/pages.rs) | 1,559 | Which server holds a page, and what goes along at a crossing |
-| [`mod.rs`](source/worker/vmm/src/vm/portage/mod.rs) | 1,390 | The crossing, as each side goes through it |
-| [`served.rs`](source/worker/vmm/src/vm/portage/served.rs) | 627 | virtax's volumes as the disk of such a machine |
-| [`lend.rs`](source/worker/vmm/src/vm/portage/lend.rs) | 396 | The server that lends |
-| [`link.rs`](source/worker/vmm/src/vm/portage/link.rs) | 398 | What the two servers say to each other |
-| [`carried.rs`](source/worker/vmm/src/vm/portage/carried.rs) | 353 | Processors, interrupt controllers and clocks |
-| [`hunger.rs`](source/worker/vmm/src/vm/portage/hunger.rs) | 288 | When the processors go, and when they stay |
-| [`proof.rs`](source/worker/vmm/src/proof.rs), beside it | 221 | How the two servers prove that they are of one cluster |
-| [`lent.rs`](source/worker/bin/src/lent.rs), in the worker | 398 | What a worker lends and borrows, and how much memory that leaves its machines |
+| [`pages.rs`](source/worker/vmm/src/vm/portage/pages.rs) | 1,866 | Which server has a page, and what goes along at a crossing |
+| [`busy.rs`](source/worker/vmm/src/vm/portage/pages/busy.rs) | 469 | Which pages the machine uses, and which can change places |
+| [`side.rs`](source/worker/vmm/src/vm/portage/side.rs) | 1,621 | The crossing, as each side goes through it, and a server that is lost in the middle of it |
+| [`home.rs`](source/worker/vmm/src/vm/portage/home.rs) | 748 | What the home does beside: it finds the others, gives one up and takes it back |
+| [`lend.rs`](source/worker/vmm/src/vm/portage/lend.rs) | 564 | The server that lends |
+| [`link.rs`](source/worker/vmm/src/vm/portage/link.rs) | 534 | What the servers say to each other |
+| [`served.rs`](source/worker/vmm/src/vm/portage/served.rs) | 484 | virtax's volumes as the disk of such a machine |
+| [`keeper.rs`](source/worker/vmm/src/vm/portage/keeper.rs) | 406 | The copy, on the home's disk, of what the others have |
+| [`mod.rs`](source/worker/vmm/src/vm/portage/mod.rs) | 371 | Where the parts come together |
+| [`carried.rs`](source/worker/vmm/src/vm/portage/carried.rs) | 328 | Processors, interrupt controllers and clocks |
+| [`hunger.rs`](source/worker/vmm/src/vm/portage/hunger.rs) | 217 | When the processors go, and when they stay |
+| [`proof.rs`](source/worker/vmm/src/proof.rs), beside it | 126 | How two servers prove that they are of one cluster |
+| [`lent.rs`](source/worker/bin/src/lent.rs), in the worker | 339 | What a worker lends and borrows, and how much memory that leaves its machines |
 
 What it adds to virtax is in [`source`](source), and what it changes of virtax's own files in [`patches`](patches). The [commits](https://github.com/kartikangiras/portage/commits/main) go through it step by step, from the first day on.
 
@@ -134,11 +140,10 @@ Real runs are checked the same way. A program inside the machine fills its memor
 | Four processors | With a disk that never rests | 0 wrong bytes in 582 crossings |
 | A pause | Paused while it was spread, resumed 3 s later | Paused in 1.3 ms, 0 wrong bytes |
 | A restart | The system inside restarted itself and was spread again | 0 wrong bytes before and after |
-| A server is killed | The lending program was killed in the middle of the work | Reported at once |
-| The cable is cut | Nothing passed between the two any more | Reported after 9 s |
+| A server is lost, again and again | Its program killed, all of it frozen, its cable pulled, or both at once, 1,000 times at random moments, also before it has back all that it had | 0 wrong bytes, 0 broken connections. It went on 0.04 s after a killed program and 1.7 s after a silent server, half of the time |
 | Another clock, in emulation | Server 2's clock ran 1.5% slower, with a volume of the storage server as the disk | 0 wrong bytes in 322 crossings |
 
-The first three ran again on the 29th, with the code as it is here: 0 wrong bytes. What the programs printed is in [`results`](results).
+The first three ran again on the 29th: 0 wrong bytes. The lost servers are of the 30th. What the programs printed is in [`results`](results), and the runs of the 30th come there with the last ones.
 
 ## Results
 
@@ -280,8 +285,8 @@ Everything in this repository was made during the hackathon, from 27 December 20
 |---|---|
 | [`source`](source) | The files that Portage adds to virtax |
 | [`patches`](patches) | What it changes of virtax's own files |
-| [`tests`](tests) | The demo on one server |
-| [`cluster`](cluster) | Two servers of your own, with `vx` |
+| [`tests`](tests) | The demo on one server, a machine that grows, one that loses its servers, and the walk through every order of events |
+| [`cluster`](cluster) | Servers of your own, with `vx` |
 | [`results`](results) | What the runs printed |
 
 The idea itself is older. [TidalScale](https://www.nextplatform.com/2017/10/25/dream-software-shared-memory-clusters/) sold it, on a hypervisor of its own that ran on the bare servers. [GiantVM](https://giantvm.github.io) does it with QEMU and [changes to KVM](https://lwn.net/Articles/1076634/). [FragVisor](https://doi.org/10.1145/3552326.3587452) lends processors and memory between servers that run its own Linux. All three need their own hypervisor or their own kernel on every server. This one is an ordinary process on an ordinary Linux, inside a platform that already moves machines, serves their disks and connects them.
@@ -289,11 +294,10 @@ The idea itself is older. [TidalScale](https://www.nextplatform.com/2017/10/25/d
 ## What it cannot do yet
 
 - **Many processors.** All processors of a machine cross together, so it suffers when they work in different places.
-- **Losing a server.** The machine lives on both, so it ends when either one dies.
-- **Moving, saving and resizing.** A machine that is spread can do none of these. virtax refuses them, so the machine has to be stopped before one of its workers is upgraded.
-- **An open network.** The two servers prove to each other that they belong to one cluster, but what they say after that is not encrypted, as with a machine that virtax moves. So they need a private network.
+- **Losing its home.** The machine ends with the server it was started on, as on any virtax server. It is the others that may die.
+- **Moving, saving and shrinking.** A machine that is spread can do none of these, and virtax refuses them. It can grow.
+- **An open network.** The servers prove to each other that they belong to one cluster, but what they say after that is not encrypted, as with a machine that virtax moves. So they need a private network.
 - **Other processors.** It runs on x86-64 only. virtax itself also runs on arm64.
-- **More than two servers.** There is one home and one lender, and both are chosen as the machine starts.
 - **Two machines at once.** A worker gives a machine that it spreads all the memory it has left, so it takes no other one beside it.
 
 ## Licence
