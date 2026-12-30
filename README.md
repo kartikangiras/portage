@@ -14,7 +14,8 @@ It is for the machine that has outgrown its server on a day when no bigger one i
 | The same machine without that line in the cluster file | refused by virtax: "no worker has room for the machine" |
 | Its transactions a second, between the audits | 2,285 on two servers, 5,517 on one server with a smaller database that fits |
 | A language model that fits in neither server | **5.2 tokens a second** on both, 6.3 on one server with room for it, 0.9 on one without |
-| A machine that writes all of its memory and checks every byte | 660 GiB read back in 7 minutes, **0 wrong bytes** |
+| A language model of 30 GiB on servers of 31.4 and 7.8 GiB | **6.0 to 6.7 tokens a second** once it is warm, 2.4 in its first answer |
+| A machine that writes all of its memory and checks every byte | 660 GiB read back in 7 minutes, **0 wrong bytes**, before the home kept a copy ([less now](#what-it-cannot-do-yet)) |
 | A lending server that is lost at a random moment, 1,000 times | **0 wrong bytes**, 0 broken connections |
 | Every order in which things can happen to a page, on two servers and on three | 34.1 million states walked through, 23 of 23 planted mistakes found |
 | virtax's own tests of its machine monitor | all 326 pass with the change |
@@ -179,6 +180,8 @@ It reads all of its memory for every token. This one is Qwen3 with 4 billion par
 
 Server 1 was faster on the 29th, and the machine on both gained less from that, for nearly half of its work is on server 2. That day two processors wrote 9.0 tokens a second on the two servers, and four wrote 15.9 on the two halves, without a run beside them to compare.
 
+**A model that no server here can hold.** Qwen3 with 30 billion parameters is 30.3 GiB at 8 bits. It ran in a machine of 33.5 GiB with two processors, on boxd machines of 31.4 and 7.8 GiB, and answered three questions twice with 200 tokens each. It wrote 2.4, 4.9 and 6.0 tokens a second, and then 5.7, 6.5 and 6.7. The first answer is slow, because the servers still learn where the processors work and which pages belong where. A day earlier the same run wrote 2.8, 5.0 and 5.6 and then got slower, since the edges of every stretch of the model came home page by page. No boxd machine is large enough to hold this model alone, so there is no run on one server to compare with. The file's SHA-256 was still right at the end.
+
 With only one server of 2,000 MiB, that machine is killed. A smaller machine lives there, but it reads the model from its disk again and again and writes 0.9 tokens a second.
 
 ### A machine that checks every byte
@@ -187,7 +190,7 @@ This machine of 6,000 MiB was started twice: with virtax 0.1.24 on one server th
 
 ![The same machine of 6,000 MiB is started twice. On one server that has 4,000 MiB for it, it is killed after 35 seconds. On two such servers it grows to 5,732 MiB, runs for seven minutes, crosses 1,146 times between them, checks 660 GiB, and no byte is wrong.](docs/media/grows.gif)
 
-On the two it did more than fill memory for seven minutes. Two processors read 5,400 MiB back and wrote it anew in 114 rounds, 568 MiB went to the disk and back, and 784 requests of all lengths came in over the network. Half of the answers were back within 16 ms, and no connection broke.
+This run is from 29 December, before the home kept a copy of what it lends. On the two it did more than fill memory for seven minutes. Two processors read 5,400 MiB back and wrote it anew in 114 rounds, 568 MiB went to the disk and back, and 784 requests of all lengths came in over the network. Half of the answers were back within 16 ms, and no connection broke.
 
 ### The two servers
 
@@ -216,27 +219,27 @@ while it writes to its disk and answers over the network. Each server has 1100 M
 
 On one server:
      3 s   up, Linux 6.18.66, 2 processors, 1429 MiB of memory
-     5 s   259 MiB filled, 0 checked
-    10 s   872 MiB filled, 0 checked
+     5 s   258 MiB filled, 0 checked
+    10 s   865 MiB filled, 0 checked
     10 s   killed: server 1 has no memory left for it
 
 On two servers:
      3 s   up, Linux 6.18.66, 2 processors, 1429 MiB of memory
-     5 s   268 MiB filled, 0 checked, 342 MiB on server 1 and 0 on server 2, 0 crossings
-    10 s   852 MiB filled, 0 checked, 800 MiB on server 1 and 132 on server 2, 27 crossings
-    15 s   1300 MiB filled, 1713 checked, 800 MiB on server 1 and 644 on server 2, 149 crossings
+     5 s   257 MiB filled, 0 checked, 340 MiB on server 1 and 0 on server 2, 0 crossings
+    10 s   816 MiB filled, 0 checked, 774 MiB on server 1 and 142 on server 2, 81 crossings
+    15 s   1300 MiB filled, 640 checked, 773 MiB on server 1 and 640 on server 2, 255 crossings
     ...
-    45 s   1300 MiB filled, 191940 checked, 800 MiB on server 1 and 648 on server 2, 683 crossings
+    45 s   1300 MiB filled, 3815 checked, 761 MiB on server 1 and 692 on server 2, 1463 crossings
 
-  memory     1300 MiB filled, then read back and written anew: 209244 MiB checked
-  disk       88 MiB written, dropped from memory and read back
-  network    204 answers of 13241 KiB in all, 0 broken connections
-  crossings  720, half of them within 8.8 ms
-  most used  1068 MiB of server 1, 894 MiB of server 2
+  memory     1300 MiB filled, then read back and written anew: 5926 MiB checked
+  disk       92 MiB written, dropped from memory and read back
+  network    201 answers of 13059 KiB in all, 0 broken connections
+  crossings  1542, half of them within 2.2 ms
+  most used  981 MiB of server 1, 879 MiB of server 2
   wrong      0 bytes
 ```
 
-It can be made as large as the long run, and then takes eight minutes. Two such halves of one server are closer together than two real ones, so the machine crossed 6,104 times here, checked 2.5 TiB, and no byte was wrong:
+It can be made as large as the long run, and then takes eight minutes. Two such halves of one server are closer together than two real ones. Before the home kept a copy of what it lends, the machine crossed 6,104 times in such a run and checked 2.5 TiB, and no byte was wrong. It checks far less in that time now:
 
 ```sh
 sudo ./run.py --machine 6000 --fill 5400 --server 4000 --home 3400 --seconds 420
@@ -293,6 +296,7 @@ The idea itself is older. [TidalScale](https://www.nextplatform.com/2017/10/25/d
 
 ## What it cannot do yet
 
+- **Writing all of its memory, again and again.** The home keeps a copy on its disk of every page that another server has, so that a lost server loses nothing. A page that is written on a lending server has to go into that copy, and its first write there after each crossing costs about 47 µs. The check program rewrites everything in a loop and now gets through 6 GiB in 45 seconds, where it got through 190 GiB before the copy. Programs that mostly read, like the database and the language model, pay little of this.
 - **Many processors.** All processors of a machine cross together, so it suffers when they work in different places.
 - **Losing its home.** The machine ends with the server it was started on, as on any virtax server. It is the others that may die.
 - **Moving, saving and shrinking.** A machine that is spread can do none of these, and virtax refuses them. It can grow.
