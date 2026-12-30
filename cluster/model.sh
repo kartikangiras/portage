@@ -18,6 +18,11 @@ questions=(
     "How does a canal lock lift a boat? Explain it in a few sentences."
     "Write a short story about a boat that is carried over land."
 )
+# How a question is put to the model, as its makers have it, and past the thinking that it would do first.
+case $url in
+    *gpt-oss*) before='<|start|>user<|message|>' after='<|end|><|start|>assistant<|channel|>final<|message|>' ;;
+    *) before='<|im_start|>user\n' after='<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n' ;;
+esac
 say() { printf '%6d s  %s\n' "$SECONDS" "$*"; }
 mib() { awk -v what="$1:" '$1 == what {print int($2 / 1024)}' /proc/meminfo; }
 
@@ -30,13 +35,23 @@ heads=$(curl -fsSI --retry 5 "$url" | tr -d '\r')
 told() { sed -n "s/^$1: *\"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/Ip" <<< "$heads" | tail -1; }
 long=$(told x-linked-size) sum=$(told x-linked-etag)
 say "the model has ${long:-?} bytes"
-curl -fsSL --retry 20 --retry-all-errors -C - -o "$model" "$url" & loading=$!
+[ -n "$long" ] || exit 1
+# Eight parts of 128 MiB come at a time, for one connection alone is slow. What is near in the file is so in memory, too.
+part=$((128 << 20))
+loads() {
+    until curl -fsSL -r "$1-$(($1 + part - 1))" "$url" |
+        dd of="$model" bs=1M iflag=fullblock oflag=seek_bytes seek="$1" conv=notrunc status=none; do sleep 1; done
+}
+export -f loads
+export url model part
+: > "$model"
+seq 0 "$part" "$((long - 1))" | xargs -P 8 -I{} bash -o pipefail -c 'loads {}' & loading=$!
 while kill -0 "$loading" 2> /dev/null; do
     sleep 10
-    say "$(($(stat -c %s "$model" 2> /dev/null || echo 0) >> 20)) MiB loaded"
+    say "$(du -m "$model" | cut -f1) MiB loaded"
 done
 wait "$loading"
-[ -z "$long" ] || [ "$(stat -c %s "$model")" = "$long" ] || { say "the model is not whole"; exit 1; }
+[ "$(stat -c %s "$model")" = "$long" ] || { say "the model is not whole"; exit 1; }
 
 # Without a copy of anything: not of the weights in an order of its own, nor of what was asked before.
 /app/llama-server -m "$model" -t "$(nproc)" -c 2048 -np 1 -cram 0 -ctxcp 0 --no-repack --no-warmup --no-ui \
@@ -48,7 +63,7 @@ done
 say "the model is ready, $(mib MemAvailable) MiB of memory are left"
 
 ask() {
-    local prompt="<|im_start|>user\\n$1<|im_end|>\\n<|im_start|>assistant\\n<think>\\n\\n</think>\\n\\n" line text
+    local prompt="$before$1$after" line text
     say "$1"
     echo "# $1" >> /tmp/tokens
     while IFS= read -r line; do
