@@ -398,6 +398,8 @@ mod tests {
 
     /// Halts, again and again.
     const HALTS: [u8; 3] = [0xf4, 0xeb, 0xfd];
+    /// Looks for work, again and again, and never halts.
+    const POLLS: [u8; 4] = [0xf3, 0x90, 0xeb, 0xfc];
     /// Writes to the port 0x42.
     const WORKS: [u8; 2] = [0xe6, 0x42];
     const AT: u64 = 0x1000;
@@ -526,47 +528,54 @@ mod tests {
         }
     }
 
-    /// The state that a processor is given is that of one that works, and has the processor work, whether it had halted here
-    /// or not. What else would have it do so is told where it does not.
+    /// The state that a processor is given is that of one that works, and has the processor work, whether it is new here, had
+    /// halted, or had only looked for work. What else would have it do so is told where it does not.
     #[test]
     #[ignore = "needs /dev/kvm"]
     fn a_processor_that_had_halted_goes_on_with_what_it_is_given() {
         let mut all = Vec::new();
-        for (halted, program) in [(false, false), (false, true), (true, false), (true, true)] {
-            let there = One::new(&WORKS, program);
-            let msrs = msrs(&there.kvm, &there.vcpu, None).unwrap();
-            let mut carrier = Carrier::of(msrs, hertz(&there.vcpu).unwrap());
-            let left = there.leaves(&carrier);
-            let mut here = One::new(&HALTS, false);
-            let mut told = format!("halted: {halted}, in a program: {program}:");
-            if halted {
-                let (one, did) = here.runs();
-                here = one;
-                told += &format!(" {did:?},");
-            }
-            here.memory
-                .guest
-                .write_slice(&WORKS, GuestAddress(AT))
-                .unwrap();
-            here.arrives(&carrier, &left);
-            let (here, did) = here.runs();
-            told += &format!(" then {did:?}");
-            let works = did == Ok(0x42);
-            if !works {
-                let (here, again) = here.runs();
-                carrier.stays_halted = true;
+        for idles in [None, Some(&POLLS[..]), Some(&HALTS)] {
+            for program in [false, true] {
+                let there = One::new(&WORKS, program);
+                let msrs = msrs(&there.kvm, &there.vcpu, None).unwrap();
+                let mut carrier = Carrier::of(msrs, hertz(&there.vcpu).unwrap());
+                let left = there.leaves(&carrier);
+                let mut here = One::new(idles.unwrap_or(&HALTS), false);
+                let before = match idles {
+                    None => "is new",
+                    Some(code) if code == HALTS => "halted",
+                    Some(_) => "polled",
+                };
+                let mut told = format!("{before}, goes on in a program: {program}:");
+                if idles.is_some() {
+                    let (one, did) = here.runs();
+                    here = one;
+                    told += &format!(" {did:?},");
+                }
+                here.memory
+                    .guest
+                    .write_slice(&WORKS, GuestAddress(AT))
+                    .unwrap();
                 here.arrives(&carrier, &left);
-                let (here, reset) = here.runs();
-                let (here, nudged) = here.nudged();
-                carrier.stays_halted = false;
-                here.arrives(&carrier, &left);
-                told += &format!(
-                    "; once more {again:?}; after an INIT {reset:?}; an NMI {nudged:?}, and then {:?}",
-                    here.runs().1
-                );
+                let (here, did) = here.runs();
+                told += &format!(" then {did:?}");
+                let works = did == Ok(0x42);
+                if !works {
+                    let (here, again) = here.runs();
+                    carrier.stays_halted = true;
+                    here.arrives(&carrier, &left);
+                    let (here, reset) = here.runs();
+                    let (here, nudged) = here.nudged();
+                    carrier.stays_halted = false;
+                    here.arrives(&carrier, &left);
+                    told += &format!(
+                        "; once more {again:?}; after an INIT {reset:?}; an NMI {nudged:?}, and then {:?}",
+                        here.runs().1
+                    );
+                }
+                println!("{told}");
+                all.push((works, told));
             }
-            println!("{told}");
-            all.push((works, told));
         }
         assert!(all.iter().all(|(works, _)| *works), "{all:#?}");
     }
