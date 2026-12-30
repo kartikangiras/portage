@@ -6,7 +6,7 @@ name: Proof
 on:
   push:
     branches: [main]
-    paths: [source/**, patches/**, tests/**, .github/workflows/proof.yml]
+    paths: [source/**, patches/**, tests/**, .github/**]
   workflow_dispatch:
 
 permissions:
@@ -24,9 +24,9 @@ jobs:
       - uses: actions/checkout@v6
       - run: rustc -O --edition 2024 tests/orders.rs -o orders
       - name: A machine on two servers
-        run: ./orders --writes 5 --losses 4
+        run: .github/say.sh "Every order of events, on two servers" ./orders --writes 5 --losses 4
       - name: A machine on three servers
-        run: ./orders --lenders 2 --writes 2 --losses 2
+        run: .github/say.sh "Every order of events, on three" ./orders --lenders 2 --writes 2 --losses 2
 
   build:
     name: Build it and test it
@@ -68,20 +68,20 @@ jobs:
         run: |
           chmod +x tests/.built/{virtax-vmm,portage-try,check}
           lscpu | grep -E '^(Model name|CPU\(s\)|Virtualization)'; uname -r; free -h | head -2; ls -l /dev/kvm
-      - run: sudo ./run.py
-        working-directory: tests
+          cat /sys/devices/system/clocksource/clocksource0/current_clocksource
+      - name: One and the same on one server, and on two
+        run: .github/say.sh "A machine bigger than its server" sudo tests/run.py
       - name: One that grows as it runs
-        run: sudo ./grow.py
-        working-directory: tests
+        run: .github/say.sh "One that grows as it runs" sudo tests/grow.py
       - name: One whose memory comes to where it is used
-        run: sudo ./busy.py --cpus 2 --seconds 180
-        working-directory: tests
+        run: .github/say.sh "One whose memory comes to where it is used" sudo tests/busy.py --cpus 2 --seconds 180
       - name: One that no two of its three servers could hold
-        run: sudo ./run.py --servers 3 --machine 2400 --fill 2200
-        working-directory: tests
+        run: .github/say.sh "One that no two of its three servers could hold" sudo tests/run.py --servers 3 --machine 2400 --fill 2200
       - name: One that loses two of its three servers again and again
-        run: sudo ./lose.py --servers 3 --times 100
-        working-directory: tests
+        run: .github/say.sh "One that loses two of its three servers, 100 times" sudo tests/lose.py --servers 3 --times 100
+      - name: What was written down
+        if: failure()
+        run: sudo sh -c 'tail -n 40 tests/.built/last-run/*.txt'
 
   losses:
     name: 250 lost servers
@@ -101,14 +101,15 @@ jobs:
         run: |
           chmod +x tests/.built/{virtax-vmm,portage-try,check}
           lscpu | grep -E '^(Model name|CPU\(s\)|Virtualization)'; uname -r; free -h | head -2; ls -l /dev/kvm
-      - run: sudo ./lose.py --times 250 --seed ${{ matrix.part }}
-        working-directory: tests
+          cat /sys/devices/system/clocksource/clocksource0/current_clocksource
+      - name: Lose a server, again and again
+        run: .github/say.sh "250 lost servers, part ${{ matrix.part }} of 4" sudo tests/lose.py --times 250 --seed ${{ matrix.part }}
       - name: What became of each
         if: always()
         run: column -s, -t tests/.built/last-run/losses.csv || true
       - name: What was written down
         if: failure()
-        run: sudo tail -n 40 tests/.built/last-run/{monitor,machine,ask,lender-2,threads}.txt
+        run: sudo sh -c 'tail -n 40 tests/.built/last-run/*.txt'
 
   offer:
     name: Let tests/get.sh have it
