@@ -39,7 +39,9 @@ C
 as pg_ctl -D "$data" -w -l "$data/log" start > /dev/null
 say "$(sql 'select version()' | cut -d' ' -f1,2), $(nproc) processors, $(mib MemTotal) MiB of memory"
 
-sql "create table accounts (aid int not null, held bigint not null, filler char(84)) with (fillfactor = 90);
+# PostgreSQL would vacuum all accounts again whenever a fifth of them are new, in the middle of whatever goes on.
+sql "create table accounts (aid int not null, held bigint not null, filler char(84))
+        with (fillfactor = 90, autovacuum_vacuum_insert_threshold = -1);
     create table tellers (tid int primary key, held bigint not null) with (fillfactor = 10);
     create table branches (bid int primary key, held bigint not null) with (fillfactor = 10);
     create table history (tid int, bid int, aid int, delta bigint, at timestamptz default now());
