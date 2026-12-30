@@ -1761,6 +1761,8 @@ mod tests {
         /// How many pages came home for good, and how many went back while the processors were at home.
         exchanged: usize,
         returned: usize,
+        /// How often the disk had pages of a server's that was there.
+        read: usize,
         random: u64,
     }
 
@@ -1793,6 +1795,7 @@ mod tests {
                 coming: VecDeque::new(),
                 exchanged: 0,
                 returned: 0,
+                read: 0,
                 random: seed | 1,
                 rooms,
             };
@@ -2107,6 +2110,14 @@ mod tests {
                     Choice::Bring { from, run, new, .. } if self.at == 0 => {
                         here.asked(from, run, new);
                         let contents = self.given(from, run, new);
+                        if self.disk.is_some() && !new && self.random >> 40 & 1 == 0 {
+                            // The disk has the same, and sooner: that server only knows of it.
+                            let kept = run.pages().flat_map(|page| self.on_disk(page));
+                            assert!(kept.eq(contents.iter().copied()), "{run:?} of {from}");
+                            here.put(from, run, &contents, processor).unwrap();
+                            self.read += 1;
+                            return false;
+                        }
                         self.coming.push_back((from, run, processor, contents));
                         return false;
                     }
@@ -2265,7 +2276,7 @@ mod tests {
 
     #[test]
     fn a_machine_reads_what_it_wrote_wherever_it_runs() {
-        let (mut exchanged, mut returned) = (0, 0);
+        let (mut exchanged, mut returned, mut read) = (0, 0, 0);
         for (seed, rooms) in [
             (1, &[40, 40][..]),
             (2, &[12, 60]),
@@ -2279,6 +2290,7 @@ mod tests {
             assert!(machine.crossings > 1000, "{} crossings", machine.crossings);
             exchanged += machine.exchanged;
             returned += machine.returned;
+            read += machine.read;
             // What a page was takes no more room than there were pages at once.
             for pages in &machine.pages {
                 for share in &lock(&pages.table).shares {
@@ -2310,8 +2322,8 @@ mod tests {
             }
         }
         assert!(
-            exchanged > 5000 && returned > 5000,
-            "{exchanged} {returned}"
+            exchanged > 5000 && returned > 5000 && read > 5000,
+            "{exchanged} {returned} {read}"
         );
     }
 

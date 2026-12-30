@@ -35,6 +35,8 @@ Three things about a page can be asked at any time, and have to agree: what the 
 
 Asking and answering are separate. The thread that hears of a missing page writes its question and goes on to the next one. Another thread takes in the answers in the order of the questions, puts each page into memory in one step (`UFFDIO_COPY`), notes it down, and wakes whoever waited. So many pages can be on their way at once. The machine may write into one as soon as it lies in memory, which is before it is noted down. So what is kept as "what both had" is what came over the network, and not what lies in memory by then.
 
+**From the disk, if that is sooner.** As long as the processors are at home, the home's disk has each page of a lender's just as the lender has it. [Losing a server](#losing-a-server) depends on that. So a page can come from either of the two. The monitor remembers how long each took lately for so many pages, and asks the quicker one; the slower one now and then too, for that may change. When a page comes from the disk, the lender is told that it lies at home as well, and nobody waits for its answer. But the processors go there only once it has answered: otherwise it would not know to send home what they change.
+
 A page that stayed the same for 64 crossings is sealed: the host's kernel tells of the first write into it (userfaultfd's write protection), and until then nobody compares it at a crossing.
 
 ## A crossing
@@ -155,7 +157,7 @@ One rule was missing at first: **nobody holds `crossing` while something may be 
 - a page whose lines travel is at both ends,
 - the machine can always go on.
 
-Then it does so again with each of 21 mistakes planted in it, and has to find each. The three mistakes that the long runs had found are among them.
+Then it does so again with each of 22 mistakes planted in it, and has to find each. The three mistakes that the long runs had found are among them.
 
 **The real code, in miniature.** The tests in `pages.rs` run two to four servers in one process, with the real tables and real userfaultfd. A machine that is only a program goes through its memory at random, 1.8 million steps in all. It crosses, has pages change places, and loses servers and gets them back. Every page that it reads is compared with what was last written there.
 

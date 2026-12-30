@@ -318,9 +318,10 @@ fn watches(pages: &Pages, side: &Lying, stop: &EventFd) {
             pages.waiting(&faults, &mut waiting);
         }
         let side = side.get().and_then(Weak::upgrade);
-        for fault in waiting.drain(..) {
+        let mut waiting = waiting.drain(..);
+        while let Some(fault) = waiting.next() {
             match &side {
-                Some(side) => again(side, || side.serve(fault, &mut stuck)),
+                Some(side) => again(side, || side.serve(fault, waiting.len(), &mut stuck)),
                 // The machine is put together: all that it has so far is here.
                 None => {
                     if pages.whose(fault.page) == NOBODY {

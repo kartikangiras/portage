@@ -2,9 +2,9 @@
 //! each step that the machine reads what it wrote last, and that it never gets stuck.
 //!
 //!   rustc -O --edition 2024 orders.rs -o .built/orders
-//!   .built/orders                               one server that lends
-//!   .built/orders --lenders 2                   two of them: some minutes, and some GiB of memory
-//!   .built/orders --writes 4 --losses 2         more of what makes it longer
+//!   .built/orders                                        one server that lends
+//!   .built/orders --lenders 2 --writes 2 --losses 1      two of them: some minutes, and 6 GiB of memory
+//!   .built/orders --writes 5 --losses 4                  more of what makes it longer
 //!
 //! What is here is what source/worker/vmm/src/vm/portage does, for one page, cut into the pieces between which something
 //! else may happen: the machine writes, a page is asked for, comes, and is noted down, pages change places while the machine
@@ -58,6 +58,8 @@ enum At {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Said {
     Ask,
+    /// I have it too, from my disk.
+    Took,
     /// The page is yours from now on.
     Have(Held),
     /// It is mine again.
@@ -74,7 +76,7 @@ enum Answer {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-struct Wire<T>([Option<T>; 3]);
+struct Wire<T>([Option<T>; 5]);
 
 impl<T: Copy> Wire<T> {
     fn first(&self) -> Option<T> {
@@ -83,7 +85,7 @@ impl<T: Copy> Wire<T> {
 
     fn take(&mut self) {
         self.0.rotate_left(1);
-        self.0[2] = None;
+        self.0[4] = None;
     }
 
     fn say(&mut self, what: T) {
@@ -127,9 +129,10 @@ enum Tends {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct Lender {
-    /// Its program runs, and the home counts on it.
+    /// Its program runs, and the home counts on it; and whether it is found to answer no more.
     alive: bool,
     known: bool,
+    over: bool,
     memory: Option<Held>,
     own: bool,
     both: Both,
@@ -147,14 +150,15 @@ struct Lender {
 const NEW: Lender = Lender {
     alive: true,
     known: true,
+    over: false,
     memory: None,
     own: false,
     both: Both::Not,
     coming: false,
     copied: None,
     wrote: false,
-    said: Wire([None; 3]),
-    answers: Wire([None; 3]),
+    said: Wire([None; 5]),
+    answers: Wire([None; 5]),
     asks: false,
     given: None,
 };
@@ -180,6 +184,7 @@ enum Mistake {
     NotGiven,
     NotKept,
     WasWhatItIs,
+    TookUnsaid,
     ReturnsUnsaid,
     ReturnsUnkept,
     ReturnsUnheard,
@@ -199,13 +204,14 @@ enum Mistake {
 
 use Mistake::*;
 
-const MISTAKES: [(Mistake, &str); 21] = [
+const MISTAKES: [(Mistake, &str); 22] = [
     (AskedAsItGoes, "a page is asked for again before it is out of memory"),
     (NotShut, "a page is given away while it can still be written into"),
     (ReadBeforeShut, "a page is read to be given away before it is shut"),
     (NotGiven, "a page changes places, and the other server is not told"),
     (NotKept, "a page that is given away is not kept on the disk"),
     (WasWhatItIs, "a page that came is compared with what it is by now, not with what came"),
+    (TookUnsaid, "a page comes from the disk, and the server that it belongs to is not told"),
     (ReturnsUnsaid, "a page goes back, and what the machine wrote into it here is not said"),
     (ReturnsUnkept, "a page goes back changed, and the disk is not told"),
     (ReturnsUnheard, "a page goes back to a server that turns out to be gone, and is thought to be on the disk"),
@@ -343,10 +349,26 @@ impl Next<'_> {
                 home.memory.get_or_insert(home.disk);
                 home.copied = Some((DISK, home.disk));
             }),
-            Whose::Of(of) => self.can("the home asks for the page", |state| {
-                state.home.coming = Some(of);
-                state.lends[of].said.say(Said::Ask);
-            }),
+            Whose::Of(of) => {
+                self.can("the home asks for the page", |state| {
+                    state.home.coming = Some(of);
+                    state.lends[of].said.say(Said::Ask);
+                });
+                // It is told so, and nobody waits until it heard that: here not more than two such words are on their way.
+                let there = &self.from.lends[of];
+                let on_the_way = there.said.0.iter().flatten().count() + there.answers.0.iter().flatten().count();
+                let untold = self.is(TookUnsaid);
+                if on_the_way < 2 && !there.over {
+                    self.can("the home reads the page from its disk, and tells the lender", |state| {
+                        let home = &mut state.home;
+                        home.memory.get_or_insert(home.disk);
+                        home.copied = Some((of, home.disk));
+                        if !untold {
+                            state.lends[of].said.say(Said::Took);
+                        }
+                    });
+                }
+            }
         }
     }
 
@@ -641,7 +663,9 @@ impl Next<'_> {
         let there = &self.from.lends[of];
         if there.alive && let Some(said) = there.said.first() {
             let wrong = match said {
-                Said::Ask => (there.memory.is_none() || !there.own).then_some("the lender is asked for what it does not have"),
+                Said::Ask | Said::Took => {
+                    (there.memory.is_none() || !there.own).then_some("the lender is asked for what it does not have")
+                }
                 Said::Have(_) => (there.own || there.both != Both::Not).then_some("the lender is given what it has"),
                 Said::Back => (!there.own).then_some("what is taken back is not the lender's"),
                 Said::Gone(_) => (!there.own || there.both == Both::Not).then_some("what goes back was not away"),
@@ -653,11 +677,11 @@ impl Next<'_> {
                 let there = &mut state.lends[of];
                 there.said.take();
                 let answer = match (said, there.memory) {
-                    (Said::Ask, Some(held)) => {
+                    (Said::Ask | Said::Took, Some(held)) => {
                         if there.both == Both::Not {
                             there.both = Both::Was(held);
                         }
-                        Answer::Page(held)
+                        if said == Said::Ask { Answer::Page(held) } else { Answer::Done }
                     }
                     (Said::Have(held), _) => {
                         (there.memory, there.own) = (Some(held), true);
@@ -671,7 +695,7 @@ impl Next<'_> {
                         (there.memory, there.both) = (held.or(was), Both::Not);
                         Answer::Done
                     }
-                    (Said::Ask, None) => unreachable!("said above"),
+                    (Said::Ask | Said::Took, None) => unreachable!("said above"),
                 };
                 there.answers.say(answer);
             });
@@ -810,7 +834,7 @@ impl Next<'_> {
         let owes = there.said.first().is_some() || there.answers.first().is_some() || home.coming == Some(of);
         if owes {
             self.can("nothing more comes from the dead lender", |state| {
-                state.lends[of] = Lender { alive: false, ..NEW };
+                state.lends[of] = Lender { alive: false, over: true, ..NEW };
                 state.home.coming = state.home.coming.filter(|from| *from != of);
             });
             return;

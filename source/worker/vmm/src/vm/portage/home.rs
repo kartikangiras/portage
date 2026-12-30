@@ -253,6 +253,7 @@ impl Laid {
             crossing: Mutex::new(()),
             serving: Mutex::new(()),
             hunger: Mutex::default(),
+            took: Mutex::default(),
             needed: Mutex::default(),
             needs: Condvar::new(),
             counts: Counts::default(),
@@ -587,7 +588,7 @@ fn say(
     let lent = lent.collect::<Vec<_>>().join(",");
     let away: u32 = pages.lent.iter().map(|(_, held)| held).sum();
     let line = format!(
-        "{{\"s\":{:.1},\"at\":\"{}\",\"server\":{place},\"of_the_time_home\":{here:.2},\"crossings\":{crossings},\"home_mib\":{},\"away_mib\":{},\"disk_mib\":{},\"machine_mib\":{},\"most_mib\":{},\"lent\":[{lent}],\"pages_on_both\":{},\"sealed\":{},\"brought\":{},\"given\":{},\"sent_kib\":{},\"called\":{},\"touched\":{},\"crossing_ms\":{:.2},\"kept_mib\":{},\"lost\":{lost},\"back\":{back},\"filled_mib\":{},\"came_home\":{}",
+        "{{\"s\":{:.1},\"at\":\"{}\",\"server\":{place},\"of_the_time_home\":{here:.2},\"crossings\":{crossings},\"home_mib\":{},\"away_mib\":{},\"disk_mib\":{},\"machine_mib\":{},\"most_mib\":{},\"lent\":[{lent}],\"pages_on_both\":{},\"sealed\":{},\"brought\":{},\"given\":{},\"sent_kib\":{},\"called\":{},\"touched\":{},\"crossing_ms\":{:.2},\"kept_mib\":{},\"lost\":{lost},\"back\":{back},\"filled_mib\":{},\"came_home\":{},\"from_disk\":{}",
         at - began,
         if place == HOME { "home" } else { "away" },
         mib(pages.home),
@@ -608,6 +609,7 @@ fn say(
             .map_or(0, |keeper| keeper.written() >> 8),
         count(&counts.filled) >> 8,
         count(&counts.home),
+        count(&counts.read),
     );
     if let Some((path, parts)) = into
         && let Ok(mut file) = std::fs::OpenOptions::new()

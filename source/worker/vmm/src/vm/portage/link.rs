@@ -13,7 +13,7 @@ use super::pages::{PAGE, Run};
 use crate::proof::Key;
 
 /// What both servers' vmms speak: one of another build is refused as the machine starts.
-pub const SPOKEN: u32 = 8;
+pub const SPOKEN: u32 = 9;
 /// How long the lending server may take to answer as a machine starts, and one that was lost and is asked again.
 pub const PATIENCE: Duration = Duration::from_secs(60);
 pub const AGAIN: Duration = Duration::from_secs(4);
@@ -190,6 +190,8 @@ pub fn comes<'a>(mut from: &TcpStream, into: &'a mut Vec<u8>) -> io::Result<Came
 pub enum Asked {
     /// Pages: `new` when their chunk belongs to nobody yet.
     Give { run: Run, new: bool },
+    /// To know that the asking one has these too, which are the other's own: from its disk.
+    Took { run: Run },
     /// To have these for its own from now on, which the asking one may have too.
     Have { piece: Piece, both: bool },
     /// To have these no longer: they are the asking one's.
@@ -210,6 +212,7 @@ const HAVE: u32 = 2;
 const HAVE_TOO: u32 = 3;
 const BACK: u32 = 4;
 const GONE: u32 = 5;
+const TOOK: u32 = 6;
 
 /// How long what is asked is, but for the pages that it tells of.
 const ASKED: usize = 28;
@@ -226,6 +229,11 @@ fn ask(kind: u32, run: Run) -> [u8; ASKED] {
 /// Asks for the pages of `run`. They come in the order that they were asked for, each asking answered by itself.
 pub fn ask_for(mut with: &TcpStream, run: Run, new: bool) -> io::Result<()> {
     with.write_all(&ask(if new { GIVE_NEW } else { GIVE }, run))
+}
+
+/// Tells the other server that the pages of `run`, its own, are here too: it says when it knows.
+pub fn took(mut with: &TcpStream, run: Run) -> io::Result<()> {
+    with.write_all(&ask(TOOK, run))
 }
 
 /// Answers the next that was asked for with `contents`, whole pages; with none when it was to have pages, and does.
@@ -291,7 +299,7 @@ pub fn asked(mut from: &TcpStream) -> anyhow::Result<Asked> {
         which: u128::from(words.long()?) | u128::from(words.long()?) << 64,
     };
     let new = match kind {
-        GIVE => false,
+        GIVE | TOOK => false,
         GIVE_NEW => true,
         HAVE | HAVE_TOO => {
             let piece = receive_pages(from, run.first as usize)?;
@@ -314,7 +322,10 @@ pub fn asked(mut from: &TcpStream) -> anyhow::Result<Asked> {
         other => anyhow::bail!("the other server asks for something unknown ({other})"),
     };
     anyhow::ensure!(run.which & 1 != 0, "the other server asks for no page");
-    Ok(Asked::Give { run, new })
+    Ok(match kind {
+        TOOK => Asked::Took { run },
+        _ => Asked::Give { run, new },
+    })
 }
 
 /// The connections between the two servers.
@@ -629,6 +640,11 @@ mod tests {
                 other => panic!("{other:?}"),
             }
             answer(&other, &[7; 2 * PAGE]).unwrap();
+            match asked(&other).unwrap() {
+                Asked::Took { run: heard } => assert_eq!(heard, run),
+                other => panic!("{other:?}"),
+            }
+            answer(&other, &[]).unwrap();
             for sent in [false, true] {
                 let Asked::Have { piece, both } = asked(&other).unwrap() else {
                     panic!("something else");
@@ -656,6 +672,8 @@ mod tests {
         ask_for(&one, run, true).unwrap();
         assert_eq!(answered(&one, &mut into).unwrap(), 2);
         assert!(into.iter().all(|byte| *byte == 7));
+        took(&one, run).unwrap();
+        assert_eq!(answered(&one, &mut into).unwrap(), 0);
         let mut piece = Piece {
             pages: vec![3],
             contents: Contents::new(1),

@@ -44,6 +44,8 @@ const THROUGH: u32 = 16;
 const GATHERS: Duration = Duration::from_millis(10);
 /// Guests go back while the processors run once there are so many times as many as are kept.
 const MANY: f64 = 1.25;
+/// Of a page's server and the home's disk the slower one is asked too, after so many asks for each time that it is slower.
+const TRIES: f64 = 64.0;
 
 /// What the machine asked of a device while its processors were away from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,8 +138,15 @@ pub struct Counts {
     pub filled: AtomicU64,
     /// How many pages came home for good.
     pub home: AtomicU64,
+    /// How many came from the disk, though the server that has them is there.
+    pub read: AtomicU64,
     /// How long the processors were here, all their stays that are over.
     pub stayed_us: AtomicU64,
+}
+
+/// Which of [`Side::took`] `run` counts for.
+fn size(run: Run) -> usize {
+    run.count().max(1).next_power_of_two().trailing_zeros() as usize
 }
 
 fn count(counter: &AtomicU64, more: u64) {
@@ -160,6 +169,40 @@ pub trait Beside: Send + Sync {
     /// Lets what serves the machine here go on, its processors here but not running yet, and does what they asked of
     /// it; `go` sets them going, at once when they asked nothing.
     fn again(&self, touches: Vec<Touch>, go: &dyn Fn());
+}
+
+/// How long it takes until pages are here from the server that has them, and from this one's disk, in seconds; and how
+/// often the quicker one of the two is asked until the other is again.
+#[derive(Clone, Copy, Default)]
+pub struct Took {
+    server: f64,
+    disk: f64,
+    asks: f64,
+}
+
+impl Took {
+    /// Whether the disk is asked now, for which so many `others` wait then.
+    fn disk(&mut self, others: usize) -> bool {
+        if self.server == 0.0 || self.disk == 0.0 {
+            return self.server > 0.0;
+        }
+        let sooner = self.disk * (1 + others) as f64 <= self.server;
+        self.asks -= 1.0;
+        if self.asks > 0.0 {
+            return sooner;
+        }
+        let (more, less) = (self.server.max(self.disk), self.server.min(self.disk));
+        self.asks = TRIES * more / less;
+        !sooner
+    }
+
+    /// It took so many `seconds`. One time that took very long says little.
+    fn learn(was: &mut f64, seconds: f64) {
+        *was = match *was {
+            0.0 => seconds,
+            _ => *was + (seconds.min(*was * 4.0) - *was) / 8.0,
+        };
+    }
 }
 
 /// Pages that another server was asked for.
@@ -322,6 +365,8 @@ pub struct Side {
     /// Held while a page is seen to: none is taken or brought once the processors are away.
     pub serving: Mutex<()>,
     pub hunger: Mutex<Hunger>,
+    /// How soon runs of pages come: of one, of two, of up to four and so on.
+    pub took: Mutex<[Took; 8]>,
     /// At home, what of other places' its processors need there.
     pub needed: Mutex<Needed>,
     pub needs: Condvar,
@@ -490,8 +535,13 @@ impl Side {
         self.hold(false);
     }
 
-    /// Something here waits for a page.
-    pub fn serve(&self, fault: Fault, stuck: &mut VecDeque<(Fault, f64)>) -> Result<(), Trouble> {
+    /// Something here waits for a page, and so many `others` for theirs.
+    pub fn serve(
+        &self,
+        fault: Fault,
+        others: usize,
+        stuck: &mut VecDeque<(Fault, f64)>,
+    ) -> Result<(), Trouble> {
         if fault.sealed {
             self.pages.unseal(fault.page);
             return Ok(());
@@ -540,7 +590,8 @@ impl Side {
                     self.ask_to_go(Why::Page(fault.page));
                     return Ok(());
                 }
-                self.bring(from, run, new, processor.then_some(fault.thread))?;
+                let thread = processor.then_some(fault.thread);
+                self.bring(from, run, new, thread, others)?;
                 self.is_full();
             }
         }
@@ -579,7 +630,7 @@ impl Side {
                 Choice::Coming => {}
                 Choice::Take => self.pages.take(fault.page, self.me)?,
                 Choice::Bring { from, run, new, .. } => {
-                    self.bring(from, run, new, Some(fault.thread))?;
+                    self.bring(from, run, new, Some(fault.thread), 0)?;
                 }
             }
             // Asked for again if the server that has it was lost just now.
@@ -589,14 +640,16 @@ impl Side {
     }
 
     /// Has the pages of `run`, which are `from`'s, here too, for the processor of `thread`, for a device or for another
-    /// server; `new` when their chunk belonged to nobody. The disk's are here once this is back. Those of another server
-    /// come as it gives them, while others are asked for: this is the answer that they will come with.
+    /// server; `new` when their chunk belonged to nobody. The disk's are here once this is back, and so are another server's
+    /// that the disk has sooner. Else they come as that server gives them, while others are asked for: this is the answer
+    /// that they will come with. So many `others` wait here until this is back.
     fn bring(
         &self,
         from: Place,
         run: Run,
         new: bool,
         thread: Option<i32>,
+        others: usize,
     ) -> Result<Option<(Arc<Line>, u64)>, Trouble> {
         let began = now();
         let asking = Asking { run, began, thread };
@@ -613,10 +666,39 @@ impl Side {
             .line(from)
             .context("the server of a page is not there")?;
         self.pages.asked(from, run, new);
+        if !new && let Some(contents) = self.reads(run, others) {
+            // That server has to know of it before the processors come there.
+            let told = line.asks(None, |with| link::took(with, run));
+            told.inspect_err(|_| self.pages.missed(run))?;
+            self.put(from, asking, &contents)?;
+            count(&self.counts.read, u64::from(run.count()));
+            let ended = now();
+            Took::learn(&mut lock(&self.took)[size(run)].disk, ended - began);
+            if let Some(thread) = thread {
+                lock(&self.hunger).waited(thread, began, ended);
+            }
+            return Ok(None);
+        }
         let answer = line.asks(Some(asking), |with| link::ask_for(with, run, new));
         // One that is on its way when a server goes away is told off as what comes from there ends.
         let answer = answer.inspect_err(|_| self.pages.missed(run))?;
         Ok(Some((line, answer)))
+    }
+
+    /// The pages of `run`, another server's, from this one's disk, if they are here sooner so: as long as the processors are
+    /// not there, it has the same. So many `others` wait for it.
+    fn reads(&self, run: Run, others: usize) -> Option<Contents> {
+        let keeper = self.keeper.as_ref()?;
+        let in_a_row = run.step == 1 && run.count() == run.length();
+        if !in_a_row || !lock(&self.took)[size(run)].disk(others) {
+            return None;
+        }
+        let contents = keeper.read(run);
+        if contents.is_err() {
+            // That server is there, and has them: the disk is not asked again soon.
+            Took::learn(&mut lock(&self.took)[size(run)].disk, 1.0);
+        }
+        contents.ok()
     }
 
     /// Brings what another server waits for and `which` tells, a run and its place, whose chunk may be nobody's: back once
@@ -628,7 +710,7 @@ impl Side {
                 let Some((from, run, new)) = which() else {
                     return Ok(());
                 };
-                self.bring(from, run, new, None)
+                self.bring(from, run, new, None, 0)
             };
             let brought = asked.and_then(|asked| match asked {
                 Some((line, answer)) => line.answered(answer),
@@ -859,8 +941,13 @@ impl Side {
             Some(Some(asking)) if asking.run.count() as usize == pages => {
                 self.put(line.with, asking, &contents[..pages * PAGE])?;
                 count(&self.counts.moved, (pages * PAGE) as u64);
+                let ended = now();
+                Took::learn(
+                    &mut lock(&self.took)[size(asking.run)].server,
+                    ended - asking.began,
+                );
                 if let Some(thread) = asking.thread {
-                    lock(&self.hunger).waited(thread, asking.began, now());
+                    lock(&self.hunger).waited(thread, asking.began, ended);
                 }
             }
             Some(None) if pages == 0 => {}
@@ -895,6 +982,12 @@ impl Side {
                         .map_err(|error| line.lost(error))?;
                     link::answer(&line.link.give, &contents).map_err(|error| line.lost(error))?;
                     count(&self.counts.given, u64::from(run.count()));
+                }
+                Asked::Took { run } => {
+                    self.pages
+                        .give(line.with, run, &mut contents)
+                        .map_err(|error| line.lost(error))?;
+                    link::answer(&line.link.give, &[]).map_err(|error| line.lost(error))?;
                 }
                 Asked::Have { piece, both } => {
                     self.pages
@@ -1520,4 +1613,39 @@ pub fn attend(
         Ok(()) => Ok(()),
         Err(trouble) => side.bear(trouble),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sooner_of_two_is_asked_and_the_other_now_and_then() {
+        let mut took = Took::default();
+        // Nothing is known of either: first the server is asked, then the disk.
+        assert!(!took.disk(0));
+        Took::learn(&mut took.server, 300e-6);
+        assert!(took.disk(0));
+        Took::learn(&mut took.disk, 60e-6);
+        let asked = |took: &mut Took, others: usize| {
+            let asks = (0..6400).filter(|_| took.disk(others));
+            asks.count()
+        };
+        assert_eq!(asked(&mut took, 0), 6400 - 20);
+        // It has one answer at a time: the server is sooner for the last of many.
+        assert_eq!(asked(&mut took, 5), 20);
+        // That it took long once says little, and that it always does is learned.
+        Took::learn(&mut took.disk, 1.0);
+        assert!(asked(&mut took, 0) > 6300);
+        for _ in 0..20 {
+            Took::learn(&mut took.disk, 0.01);
+        }
+        assert!(asked(&mut took, 0) < 10);
+    }
+
+    #[test]
+    fn runs_count_for_those_of_their_size() {
+        let sizes = [1, 2, 3, 4, 5, 16, 17, MOST].map(|count| size(Run::new(0, count, 1)));
+        assert_eq!(sizes, [0, 1, 2, 2, 3, 4, 5, 7]);
+    }
 }

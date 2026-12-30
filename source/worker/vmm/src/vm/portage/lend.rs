@@ -335,6 +335,7 @@ fn one(cross: TcpStream, listener: &TcpListener, most: u64, key: Key) -> anyhow:
         crossing: Mutex::new(()),
         serving: Mutex::new(()),
         hunger: Mutex::default(),
+        took: Mutex::default(),
         needed: Mutex::default(),
         needs: Condvar::new(),
         counts: Counts::default(),

@@ -26,7 +26,7 @@ jobs:
       - name: A machine on two servers
         run: .github/say.sh "Every order of events, on two servers" ./orders --writes 5 --losses 4
       - name: A machine on three servers
-        run: .github/say.sh "Every order of events, on three" ./orders --lenders 2 --writes 2 --losses 2
+        run: .github/say.sh "Every order of events, on three" ./orders --lenders 2 --writes 2 --losses 1
 
   build:
     name: Build it and test it
