@@ -992,6 +992,9 @@ impl Side {
                     link::answer(&line.link.give, &[]).map_err(|error| line.lost(error))?;
                 }
                 Asked::Have { piece, both } => {
+                    // The processors may have left here just now: what they left behind of these pages is gone only once
+                    // that is over, and would take along what comes.
+                    drop(lock(&self.crossing));
                     self.pages
                         .filled(line.with, &piece.pages, &piece.contents, both)
                         .map_err(|error| line.lost(error))?;
