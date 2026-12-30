@@ -14,9 +14,7 @@
 //! A walk that finds nothing is worth something only if it can find something. So it is done again for each of the
 //! mistakes in MISTAKES, with that mistake in it: each has to be found, and the shortest way to it is printed.
 
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::{Hash, Hasher};
 
 /// What a page holds, by the number of the write: 0 for what it was before any.
 type Held = u8;
@@ -884,6 +882,46 @@ impl Hasher for Fast {
     }
 }
 
+/// The states that were seen so far, each once, and by what they are where they lie among these.
+struct Seen {
+    states: Vec<State>,
+    places: Vec<u32>,
+}
+
+const FREE: u32 = u32::MAX;
+
+impl Seen {
+    /// The number of `state`, and whether it is a new one.
+    fn number(&mut self, state: State) -> (u32, bool) {
+        if self.states.len() * 2 >= self.places.len() {
+            self.places = vec![FREE; (self.places.len() * 2).max(1024)];
+            for number in 0..self.states.len() {
+                let place = self.place(&self.states[number]);
+                self.places[place] = number as u32;
+            }
+        }
+        let place = self.place(&state);
+        if self.places[place] != FREE {
+            return (self.places[place], false);
+        }
+        self.places[place] = self.states.len() as u32;
+        self.states.push(state);
+        (self.places[place], true)
+    }
+
+    /// Where `state` lies, or is to lie.
+    fn place(&self, state: &State) -> usize {
+        let mut hash = Fast::default();
+        state.hash(&mut hash);
+        let last = self.places.len() - 1;
+        let mut place = hash.finish() as usize & last;
+        while self.places[place] != FREE && self.states[self.places[place] as usize] != *state {
+            place = (place + 1) & last;
+        }
+        place
+    }
+}
+
 struct Walk {
     states: usize,
     steps: usize,
@@ -919,13 +957,11 @@ fn walk(mistake: Option<Mistake>, lenders: usize, most: (u8, u8)) -> Walk {
             lends,
         }
     };
-    let mut seen: HashMap<State, u32, BuildHasherDefault<Fast>> = HashMap::default();
-    let mut states = Vec::new();
+    let mut seen = Seen { states: Vec::new(), places: Vec::new() };
     // From where each came first, and how.
     let mut came: Vec<(u32, &'static str)> = Vec::new();
     for first in [start(Whose::Home, Some(0), None), start(Whose::Of(0), None, Some(0))] {
-        seen.insert(first, states.len() as u32);
-        states.push(first);
+        seen.number(first);
         came.push((u32::MAX, "the page is the home's, or the lender's"));
     }
     let way = |came: &[(u32, &'static str)], mut at: u32| {
@@ -940,30 +976,24 @@ fn walk(mistake: Option<Mistake>, lenders: usize, most: (u8, u8)) -> Walk {
     let (mut at, mut steps) = (0, 0);
     // Which states follow on which, to go back along afterwards.
     let mut follows: Vec<(u32, u32)> = Vec::new();
-    while at < states.len() {
-        let from = states[at];
+    while at < seen.states.len() {
+        let from = seen.states[at];
         let mut next = Next { from: &from, mistake, lenders, most, next: Vec::new() };
         if let Err(wrong) = next.all() {
             let wrong = Some((wrong, way(&came, at as u32)));
-            return Walk { states: states.len(), steps, wrong };
+            return Walk { states: seen.states.len(), steps, wrong };
         }
         steps += next.next.len();
         for (state, what) in next.next {
-            let number = match seen.entry(state) {
-                Entry::Occupied(is) => *is.get(),
-                Entry::Vacant(new) => {
-                    let number = states.len() as u32;
-                    new.insert(number);
-                    states.push(state);
-                    came.push((at as u32, what));
-                    number
-                }
-            };
+            let (number, new) = seen.number(state);
+            if new {
+                came.push((at as u32, what));
+            }
             follows.push((number, at as u32));
         }
         at += 1;
     }
-    Walk { states: states.len(), steps, wrong: stuck(&states, &mut follows).map(|at| {
+    Walk { states: seen.states.len(), steps, wrong: stuck(&seen.states, &mut follows).map(|at| {
         ("from here on the machine never reads the page again", way(&came, at))
     }) }
 }
