@@ -76,7 +76,7 @@ jobs:
       - name: One whose memory comes to where it is used
         run: .github/say.sh "One whose memory comes to where it is used" sudo tests/busy.py --cpus 2 --seconds 180
       - name: One that no two of its three servers could hold
-        run: .github/say.sh "One that no two of its three servers could hold" sudo tests/run.py --servers 3 --machine 2400 --fill 2200
+        run: .github/say.sh "One that no two of its three servers could hold" sudo tests/run.py --servers 3 --machine 2700 --fill 2500 --server 1300 --home 920
       - name: One that loses two of its three servers again and again
         run: .github/say.sh "One that loses two of its three servers, 100 times" sudo tests/lose.py --servers 3 --times 100
       - name: What was written down

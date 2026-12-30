@@ -3,7 +3,7 @@
 
   sudo ./run.py
   sudo ./run.py --machine 6000 --fill 5400 --server 4000 --home 3400 --seconds 420
-  sudo ./run.py --machine 2400 --fill 2200 --servers 3
+  sudo ./run.py --servers 3 --machine 2700 --fill 2500 --server 1300 --home 920
 
 servers.py says what a server is here.
 """
