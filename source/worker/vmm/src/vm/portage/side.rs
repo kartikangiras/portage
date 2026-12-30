@@ -424,7 +424,9 @@ impl Side {
 
     fn note(&self, line: &std::fmt::Arguments<'_>) {
         if let Some(trace) = &self.trace {
-            let _ = writeln!(lock(trace), "{line}");
+            // In one piece: this program may be killed at any moment, and the next one goes on in the same file.
+            let line = format!("{line}\n");
+            let _ = lock(trace).write_all(line.as_bytes());
         }
     }
 

@@ -266,8 +266,8 @@ class Machine:
                 left[number, int(re.search(r" to=(\d+)", line)[1])] = at
             elif what == "arrive":
                 began = left.pop((int(re.search(r" from=(\d+)", line)[1]), number), None)
-                parts = {name: float(ms) for name, ms in re.findall(r"(\w+)_ms=([\d.]+)", line)}
-                if began:
+                parts = {name: float(ms) for name, ms in re.findall(r"(\w+)_ms=([\d.]+)(?= |$)", line)}
+                if began and {"pages", "set", "again"} <= parts.keys():
                     took.append((at - began) * 1e3 + parts["pages"] + parts["set"] + parts["again"])
         return sorted(took)
 
