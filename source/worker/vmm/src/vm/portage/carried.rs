@@ -12,9 +12,9 @@ use std::os::fd::AsRawFd;
 use anyhow::Context;
 use kvm_bindings::{
     CpuId, KVM_IRQCHIP_IOAPIC, KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE,
-    KVM_MAX_CPUID_ENTRIES, KVM_VCPU_TSC_CTRL, KVM_VCPU_TSC_OFFSET, KVM_X86_DISABLE_EXITS_HLT, Msrs,
-    kvm_clock_data, kvm_cpuid_entry2, kvm_device_attr, kvm_enable_cap, kvm_irqchip, kvm_msr_entry,
-    kvm_vcpu_events, kvm_xsave,
+    KVM_MAX_CPUID_ENTRIES, KVM_VCPU_TSC_CTRL, KVM_VCPU_TSC_OFFSET, KVM_X86_DISABLE_EXITS_HLT,
+    KVM_X86_DISABLE_EXITS_PAUSE, Msrs, kvm_clock_data, kvm_cpuid_entry2, kvm_device_attr,
+    kvm_enable_cap, kvm_irqchip, kvm_msr_entry, kvm_vcpu_events, kvm_xsave,
 };
 use kvm_ioctls::{Kvm, VcpuFd, VmFd};
 use zerocopy::{FromBytes, Immutable, IntoBytes};
@@ -27,10 +27,15 @@ const TSC_DEADLINE: u32 = 0x6e0;
 const WALL_CLOCKS: [u32; 2] = [0x11, 0x4b56_4d00];
 const KVM_CAP_X86_DISABLE_EXITS: u32 = kvm_bindings::KVM_CAP_X86_DISABLE_EXITS;
 const KVM_FEATURES: u32 = 0x4000_0001;
-/// What KVM offers a machine that keeps nothing in the machine's memory but its clock: the old and the new clock, and
-/// that it is stable. The rest (stolen time, faults told to the machine, ends of interrupts said in memory) is written
-/// by the host behind the processors' back, and a machine on two servers is offered none of it.
-const PLAIN_FEATURES: u32 = 1 | 1 << 1 | 1 << 3 | 1 << 24;
+/// What KVM offers a machine that keeps nothing in the machine's memory but its clock: the old and the new clock, that
+/// it is stable, and that a processor may say it looks for work by itself before it halts. The rest (stolen time, faults
+/// told to the machine, ends of interrupts said in memory) is written by the host behind the processors' back, and a
+/// machine on two servers is offered none of it.
+const PLAIN_FEATURES: u32 = 1 | 1 << 1 | 1 << 3 | 1 << 12 | 1 << 24;
+/// What tells the machine that each of its processors has one of the host's to itself (KVM_HINTS_REALTIME), as is so where
+/// they halt without leaving KVM ([`stay_when_idle`]). Its Linux then has a processor that runs out of work look for more
+/// for a moment before it halts, so that whoever has some for it need not interrupt it.
+const OWN_PROCESSORS: u32 = 1;
 const CHIPS: [u32; 3] = [
     KVM_IRQCHIP_PIC_MASTER,
     KVM_IRQCHIP_PIC_SLAVE,
@@ -75,14 +80,15 @@ fn counter() -> u64 {
     }
 }
 
-/// Has the machine's idle processors halt without leaving KVM: a KVM that can leave a processor waiting for memory
-/// halted instead, and fetches it on a thread of its own, would hide from us that a processor waits.
+/// Has the machine's idle processors halt without leaving KVM, and look for work before that: a KVM that can leave a
+/// processor waiting for memory halted instead, and fetches it on a thread of its own, would hide from us that a processor
+/// waits.
 pub fn stay_when_idle(vm: &VmFd) -> anyhow::Result<()> {
     let mut cap = kvm_enable_cap {
         cap: KVM_CAP_X86_DISABLE_EXITS,
         ..Default::default()
     };
-    cap.args[0] = u64::from(KVM_X86_DISABLE_EXITS_HLT);
+    cap.args[0] = u64::from(KVM_X86_DISABLE_EXITS_HLT | KVM_X86_DISABLE_EXITS_PAUSE);
     vm.enable_cap(&cap)
         .context("this host's KVM lets no processor halt within it")
 }
@@ -93,6 +99,7 @@ pub fn show_plain(vcpu: &VcpuFd) -> anyhow::Result<()> {
     for entry in &mut entries {
         if entry.function == KVM_FEATURES {
             entry.eax &= PLAIN_FEATURES;
+            entry.edx |= OWN_PROCESSORS;
         }
     }
     show(vcpu, &entries)

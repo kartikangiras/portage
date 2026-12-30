@@ -71,6 +71,8 @@ On the way home, the pages of its own that the lender's processors wrote into go
 
 The processors' state is what virtax carries when it moves a machine, less what both servers know anyway. Each processor's time stamp counter goes on from where it was, plus the time that the crossing took. For that the home compares its clock with each lender's twice a second, and both directions of a crossing use the same comparison, so that an error in it cancels. The machine is not offered the few features by which KVM writes into a machine's memory behind the processors' back, such as stolen time, because nobody would hear of these writes. ([`carried.rs`](../source/worker/vmm/src/vm/portage/carried.rs))
 
+The machine is told that each of its processors has one of the server's to itself. Linux then lets a processor without work look for some for up to 0.2 ms before it halts. Whoever has work for it only leaves a note, and does not have to interrupt it. In a virtual machine each such interrupt is an exit or two, and a database causes thousands of them a second.
+
 ## When the processors go
 
 Bringing a page takes about 0.3 ms, and going there and back takes as long as some dozens of these. [`hunger.rs`](../source/worker/vmm/src/vm/portage/hunger.rs) weighs the two. The processors go at once when each of them works through memory that lies over there, and not one program that takes turns on all of them. Otherwise they go when they have waited for as long as the way there and back takes, more than they can bear: one that works while the others idle, for half of the time.
