@@ -126,6 +126,8 @@ struct Hello {
     /// Whether the disk here has what the others hold, and how much a server may have that it does not, in bytes.
     kept: bool,
     behind: u64,
+    /// Whether the machine was told not to halt, as it must not on some servers.
+    never_halts: bool,
 }
 
 impl Hello {
@@ -146,6 +148,7 @@ impl Hello {
             .long(lends.memory)
             .word(u32::from(self.kept))
             .long(self.behind)
+            .word(u32::from(self.never_halts))
             .words(&self.mine)
             .word(self.cpus.len() as u32);
         for cpu in &self.cpus {
@@ -224,6 +227,7 @@ impl Laid {
             shown: self.shown,
             kept: self.keeper.is_some(),
             behind: super::behind(machine.size + machine.more),
+            never_halts: carried::halts_stay_behind(),
         };
         let wanted = machine.size > self.home;
         let asked = if wanted { hello.lends.len() } else { 0 };

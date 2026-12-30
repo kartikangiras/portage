@@ -193,6 +193,11 @@ fn build(hello: &[u8], most: u64) -> anyhow::Result<Built> {
     let lend = read.word()? as usize;
     let away = read.long()?;
     let (kept, behind) = (read.word()? != 0, read.long()?);
+    let never_halts = read.word()? != 0;
+    anyhow::ensure!(
+        never_halts || !carried::halts_stay_behind(),
+        "this server is a virtual machine with Intel's processors, and the machine might halt here"
+    );
     anyhow::ensure!(
         away <= most,
         "this server lends at most {} MiB, and the machine asks for {}",

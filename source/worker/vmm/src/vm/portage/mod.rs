@@ -35,7 +35,7 @@ use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
 pub use super::bus::lock;
 use super::vcpu::Threads;
 use crate::assets::Mapping;
-use crate::fitting::{Fittings, Lends, Wide as Ordered};
+use crate::fitting::{Boot, Fittings, Lends, Wide as Ordered};
 use crate::proof::Key;
 pub use home::{Machine, Wide};
 use keeper::Keeper;
@@ -65,8 +65,28 @@ struct Offer {
 /// lend to this: as the machine's order says, or `VIRTAX_BORROW`, which names the address that each lends at and how much, in MiB, such as
 /// `10.0.0.2:7404,16000 10.0.0.3:7404,8000`, and may say after that how much of its own this server gives to one machine
 /// at most. `VIRTAX_BORROW_KEEP` names a directory for what the others hold then, so that they can be lost. The machine's
-/// memory is plain then, whatever the worker gives it.
+/// memory is plain then, whatever the worker gives it. Where it must not halt ([`carried::halts_stay_behind`]), its kernel
+/// is told to look for work all the while.
 pub fn borrows(memory: u64, most: u64, fittings: &mut Fittings) -> anyhow::Result<()> {
+    spreads(memory, most, fittings)?;
+    if fittings.wide.is_some() && carried::halts_stay_behind() {
+        never_halts(&mut fittings.boot)?;
+    }
+    Ok(())
+}
+
+fn never_halts(boot: &mut Boot) -> anyhow::Result<()> {
+    match boot {
+        Boot::Kernel { command_line, .. } => command_line.push_str(" idle=poll"),
+        Boot::Firmware { .. } => anyhow::bail!(
+            "this server is a virtual machine with Intel's processors: a machine on several servers must not halt here, and \
+             one that brings its own kernel cannot be told so"
+        ),
+    }
+    Ok(())
+}
+
+fn spreads(memory: u64, most: u64, fittings: &mut Fittings) -> anyhow::Result<()> {
     let said = std::env::var("VIRTAX_BORROW").ok();
     let offer = match (fittings.wide.take(), said) {
         (Some(ordered), _) if ordered.home.is_some() => {
@@ -408,6 +428,21 @@ mod tests {
             Some(2 * GIB)
         );
         assert!(several.home(8 * GIB, 8 * GIB, 3 * GIB).is_err());
+    }
+
+    #[test]
+    fn a_machine_that_must_not_halt_is_told_so_or_is_not_started() {
+        let file = || PathBuf::from("bzImage").into();
+        let mut kernel = Boot::Kernel {
+            kernel: file(),
+            command_line: String::from("console=ttyS0"),
+            initramfs: None,
+        };
+        never_halts(&mut kernel).unwrap();
+        assert!(
+            matches!(kernel, Boot::Kernel { command_line, .. } if command_line == "console=ttyS0 idle=poll")
+        );
+        assert!(never_halts(&mut Boot::Firmware { firmware: file() }).is_err());
     }
 
     #[test]

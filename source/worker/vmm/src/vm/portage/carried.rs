@@ -36,8 +36,10 @@ const PLAIN_FEATURES: u32 = 1 | 1 << 1 | 1 << 3 | 1 << 12 | 1 << 24;
 /// they halt without leaving KVM ([`stay_when_idle`]). Its Linux then has a processor that runs out of work look for more
 /// for a moment before it halts, so that whoever has some for it need not interrupt it.
 const OWN_PROCESSORS: u32 = 1;
-/// Of what a processor says of itself (leaf 1, ECX): that it runs machines the way Intel's do (VMX).
+/// Of what a processor says of itself (leaf 1, ECX): that it runs machines the way Intel's do (VMX), and that it is a virtual
+/// machine's.
 const INTELS_WAY: u32 = 1 << 5;
+const VIRTUAL: u32 = 1 << 31;
 const CHIPS: [u32; 3] = [
     KVM_IRQCHIP_PIC_MASTER,
     KVM_IRQCHIP_PIC_SLAVE,
@@ -93,6 +95,17 @@ pub fn stay_when_idle(vm: &VmFd) -> anyhow::Result<()> {
     cap.args[0] = u64::from(KVM_X86_DISABLE_EXITS_HLT | KVM_X86_DISABLE_EXITS_PAUSE);
     vm.enable_cap(&cap)
         .context("this host's KVM lets no processor halt within it")
+}
+
+/// Whether a machine's processor that halts leaves this server's halted, for whichever of any machine's runs there next.
+///
+/// That is so on a server that is a virtual machine itself, on a host with Intel's processors. That host has one set of
+/// notes for each processor of this server, whatever it runs. A halt within KVM is among them, KVM here hears nothing of
+/// it, and only an interrupt ends it. Whoever comes to run there with interrupts off never goes on, and if it is in the
+/// middle of a program, the host refuses to run it. So a machine must not halt there at all.
+pub fn halts_stay_behind() -> bool {
+    let both = INTELS_WAY | VIRTUAL;
+    std::arch::x86_64::__cpuid(1).ecx & both == both
 }
 
 /// Has `vcpu`, which stands still, be halted no longer, on a host that runs machines the way Intel's processors do.
@@ -494,89 +507,36 @@ mod tests {
             let offset = carrier.set_chips(&self.vm, &mut from, time.read(), None);
             carrier.set(&self.vcpu, &mut from, offset.unwrap()).unwrap();
         }
-
-        /// Has it write to the port 0x43 in real mode, for an NMI.
-        fn nudged(self) -> (Self, Result<u16, String>) {
-            let memory = &self.memory.guest;
-            let handler = [0x00, 0x01, 0x00, 0x02];
-            memory.write_slice(&handler, GuestAddress(0x2008)).unwrap();
-            memory
-                .write_slice(&[0xe6, 0x43], GuestAddress(0x2100))
-                .unwrap();
-            memory.write_slice(&HALTS, GuestAddress(0x2200)).unwrap();
-            let segment = |base: u64, type_: u8| kvm_segment {
-                base,
-                limit: 0xffff,
-                selector: (base >> 4) as u16,
-                type_,
-                present: 1,
-                s: 1,
-                ..Default::default()
-            };
-            let mut sregs = self.vcpu.get_sregs().unwrap();
-            (sregs.cs, sregs.ss) = (segment(0x2000, 0xb), segment(0x3000, 0x3));
-            (sregs.ds, sregs.es) = (segment(0x2000, 0x3), segment(0x2000, 0x3));
-            (sregs.fs, sregs.gs) = (segment(0x2000, 0x3), segment(0x2000, 0x3));
-            (sregs.idt.base, sregs.idt.limit) = (0x2000, 0x3ff);
-            sregs.cr0 &= !1;
-            self.vcpu.set_sregs(&sregs).unwrap();
-            let mut regs = self.vcpu.get_regs().unwrap();
-            (regs.rip, regs.rsp, regs.rflags) = (0x200, 0x100, 1 << 1);
-            self.vcpu.set_regs(&regs).unwrap();
-            self.vcpu.nmi().unwrap();
-            self.runs()
-        }
     }
 
-    /// The state that a processor is given is that of one that works, and has the processor work, whether it is new here, had
-    /// halted, or had only looked for work. What else would have it do so is told where it does not.
+    /// A processor works once it is given the state of one that works, whether it is new here, had only looked for work, or
+    /// had halted, where a machine may do that.
     #[test]
     #[ignore = "needs /dev/kvm"]
     fn a_processor_that_had_halted_goes_on_with_what_it_is_given() {
+        let mut idles = vec![("is new", None), ("polled", Some(&POLLS[..]))];
+        if !halts_stay_behind() {
+            idles.push(("halted", Some(&HALTS)));
+        }
         let mut all = Vec::new();
-        for idles in [None, Some(&POLLS[..]), Some(&HALTS)] {
+        for (before, code) in idles {
             for program in [false, true] {
                 let there = One::new(&WORKS, program);
                 let msrs = msrs(&there.kvm, &there.vcpu, None).unwrap();
-                let mut carrier = Carrier::of(msrs, hertz(&there.vcpu).unwrap());
+                let carrier = Carrier::of(msrs, hertz(&there.vcpu).unwrap());
                 let left = there.leaves(&carrier);
-                let mut here = One::new(idles.unwrap_or(&HALTS), false);
-                let before = match idles {
-                    None => "is new",
-                    Some(code) if code == HALTS => "halted",
-                    Some(_) => "polled",
-                };
-                let mut told = format!("{before}, goes on in a program: {program}:");
-                if idles.is_some() {
-                    let (one, did) = here.runs();
-                    here = one;
-                    told += &format!(" {did:?},");
+                let mut here = One::new(code.unwrap_or(&WORKS), false);
+                if code.is_some() {
+                    here = here.runs().0;
+                    let memory = &here.memory.guest;
+                    memory.write_slice(&WORKS, GuestAddress(AT)).unwrap();
                 }
-                here.memory
-                    .guest
-                    .write_slice(&WORKS, GuestAddress(AT))
-                    .unwrap();
                 here.arrives(&carrier, &left);
-                let (here, did) = here.runs();
-                told += &format!(" then {did:?}");
-                let works = did == Ok(0x42);
-                if !works {
-                    let (here, again) = here.runs();
-                    carrier.stays_halted = true;
-                    here.arrives(&carrier, &left);
-                    let (here, reset) = here.runs();
-                    let (here, nudged) = here.nudged();
-                    carrier.stays_halted = false;
-                    here.arrives(&carrier, &left);
-                    told += &format!(
-                        "; once more {again:?}; after an INIT {reset:?}; an NMI {nudged:?}, and then {:?}",
-                        here.runs().1
-                    );
-                }
-                println!("{told}");
-                all.push((works, told));
+                let did = here.runs().1;
+                println!("{before}, goes on in a program: {program}: {did:?}");
+                all.push(did);
             }
         }
-        assert!(all.iter().all(|(works, _)| *works), "{all:#?}");
+        assert!(all.iter().all(|did| *did == Ok(0x42)), "{all:?}");
     }
 }
