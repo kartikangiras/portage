@@ -12,9 +12,9 @@ use std::os::fd::AsRawFd;
 use anyhow::Context;
 use kvm_bindings::{
     CpuId, KVM_IRQCHIP_IOAPIC, KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE,
-    KVM_MAX_CPUID_ENTRIES, KVM_VCPU_TSC_CTRL, KVM_VCPU_TSC_OFFSET, KVM_X86_DISABLE_EXITS_HLT,
-    KVM_X86_DISABLE_EXITS_PAUSE, Msrs, kvm_clock_data, kvm_cpuid_entry2, kvm_device_attr,
-    kvm_enable_cap, kvm_irqchip, kvm_msr_entry, kvm_vcpu_events, kvm_xsave,
+    KVM_MAX_CPUID_ENTRIES, KVM_VCPU_TSC_CTRL, KVM_VCPU_TSC_OFFSET, KVM_VCPUEVENT_VALID_SMM,
+    KVM_X86_DISABLE_EXITS_HLT, KVM_X86_DISABLE_EXITS_PAUSE, Msrs, kvm_clock_data, kvm_cpuid_entry2,
+    kvm_device_attr, kvm_enable_cap, kvm_irqchip, kvm_msr_entry, kvm_vcpu_events, kvm_xsave,
 };
 use kvm_ioctls::{Kvm, VcpuFd, VmFd};
 use zerocopy::{FromBytes, Immutable, IntoBytes};
@@ -36,6 +36,8 @@ const PLAIN_FEATURES: u32 = 1 | 1 << 1 | 1 << 3 | 1 << 12 | 1 << 24;
 /// they halt without leaving KVM ([`stay_when_idle`]). Its Linux then has a processor that runs out of work look for more
 /// for a moment before it halts, so that whoever has some for it need not interrupt it.
 const OWN_PROCESSORS: u32 = 1;
+/// Of what a processor says of itself (leaf 1, ECX): that it runs machines the way Intel's do (VMX).
+const INTELS_WAY: u32 = 1 << 5;
 const CHIPS: [u32; 3] = [
     KVM_IRQCHIP_PIC_MASTER,
     KVM_IRQCHIP_PIC_SLAVE,
@@ -91,6 +93,23 @@ pub fn stay_when_idle(vm: &VmFd) -> anyhow::Result<()> {
     cap.args[0] = u64::from(KVM_X86_DISABLE_EXITS_HLT | KVM_X86_DISABLE_EXITS_PAUSE);
     vm.enable_cap(&cap)
         .context("this host's KVM lets no processor halt within it")
+}
+
+/// Has `vcpu`, which stands still, be halted no longer, on a host that runs machines the way Intel's processors do.
+///
+/// There a processor that halts without leaving KVM is noted down as halted in a place that KVM lets nobody see or set. It
+/// stays so whatever state it is given: it would wait for an interrupt then in the middle of its work, and where that is a
+/// program's the host refuses to run it at all, for no program can halt. An INIT ends that. KVM takes one along with a
+/// processor's events, and carries it out as it is asked what the processor is at. All else it does is set anew after it.
+fn wakes(vcpu: &VcpuFd) -> anyhow::Result<()> {
+    let mut events = kvm_vcpu_events {
+        flags: KVM_VCPUEVENT_VALID_SMM,
+        ..Default::default()
+    };
+    events.smi.latched_init = 1;
+    vcpu.set_vcpu_events(&events)?;
+    vcpu.get_mp_state()?;
+    Ok(())
 }
 
 /// Shows processor `vcpu` only those of KVM's own features that a machine on two servers can have.
@@ -159,6 +178,8 @@ pub struct Carrier {
     /// The MSRs that both servers' KVMs read and take, the deadline of the timer last: it is set once the counter is.
     msrs: Vec<u32>,
     hertz: f64,
+    /// Whether a processor that halted here has to be woken before it is given another state ([`wakes`]).
+    stays_halted: bool,
 }
 
 /// The MSRs of `candidates`, or of all this host's KVM lists, that it reads of `vcpu` and takes back.
@@ -194,7 +215,11 @@ pub fn hertz(vcpu: &VcpuFd) -> anyhow::Result<f64> {
 
 impl Carrier {
     pub fn of(msrs: Vec<u32>, hertz: f64) -> Self {
-        Self { msrs, hertz }
+        Self {
+            msrs,
+            hertz,
+            stays_halted: std::arch::x86_64::__cpuid(1).ecx & INTELS_WAY != 0,
+        }
     }
 
     /// Adds to `into` the machine's time and its interrupt controllers, as its processors stand still; answers its time.
@@ -291,6 +316,9 @@ impl Carrier {
     }
 
     pub fn set(&self, vcpu: &VcpuFd, from: &mut &[u8], mut offset: u64) -> anyhow::Result<()> {
+        if self.stays_halted {
+            wakes(vcpu).context("cannot wake a processor that halted")?;
+        }
         vcpu.set_mp_state(get(from)?)?;
         vcpu.set_regs(&get(from)?)?;
         vcpu.set_sregs(&get(from)?)?;
@@ -328,7 +356,16 @@ impl Carrier {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::thread::JoinHandleExt;
+    use std::time::Duration;
+
+    use kvm_bindings::kvm_segment;
+    use kvm_ioctls::VcpuExit;
+    use vm_memory::{Bytes, GuestAddress};
+
     use super::*;
+    use crate::fitting::InterruptController;
+    use crate::vm::{arch, memory};
 
     fn time(read: f64, counter: u64, nanoseconds: u64) -> Time {
         Time {
@@ -357,5 +394,109 @@ mod tests {
         // Read after now, by a clock taken to be ahead of what it is.
         let ahead = time(now() + 5.0, 1_000, 5_000);
         assert_eq!(ahead.now(1e9, &ahead), (1_000, 5_000));
+    }
+    /// A machine of one processor, which is about to run `code`, a program's or its kernel's.
+    struct One {
+        kvm: Kvm,
+        vm: VmFd,
+        vcpu: VcpuFd,
+        _memory: memory::Made,
+    }
+
+    impl One {
+        fn new(code: &[u8], program: bool) -> Self {
+            const AT: u64 = 0x1000;
+            let kvm = Kvm::new().unwrap();
+            let vm = kvm.create_vm().unwrap();
+            stay_when_idle(&vm).unwrap();
+            let memory = memory::make(&memory::Backing::Plain, 4 << 20, 0).unwrap();
+            memory::register(&vm, &memory.guest, false).unwrap();
+            memory.guest.write_slice(code, GuestAddress(AT)).unwrap();
+            let chips = arch::create(&vm, InterruptController::GicV3, 1).unwrap();
+            let vcpu = vm.create_vcpu(0).unwrap();
+            let shown = kvm.get_supported_cpuid(KVM_MAX_CPUID_ENTRIES).unwrap();
+            vcpu.set_cpuid2(&shown).unwrap();
+            arch::ready(&vm, &chips, std::slice::from_ref(&vcpu)).unwrap();
+            let ring = if program { 3 } else { 0 };
+            let segment = |number: u16, type_: u8| kvm_segment {
+                limit: u32::MAX,
+                selector: number << 3 | u16::from(ring),
+                type_,
+                present: 1,
+                dpl: ring,
+                db: 1,
+                s: 1,
+                g: 1,
+                ..Default::default()
+            };
+            let mut sregs = vcpu.get_sregs().unwrap();
+            (sregs.cs, sregs.ss) = (segment(1, 0xb), segment(2, 0x3));
+            (sregs.ds, sregs.es) = (segment(2, 0x3), segment(2, 0x3));
+            (sregs.fs, sregs.gs) = (segment(2, 0x3), segment(2, 0x3));
+            sregs.cr0 |= 1;
+            vcpu.set_sregs(&sregs).unwrap();
+            let mut regs = vcpu.get_regs().unwrap();
+            // A program may reach for a port here, too.
+            (regs.rip, regs.rflags) = (AT, 3 << 12 | 1 << 1);
+            vcpu.set_regs(&regs).unwrap();
+            Self {
+                kvm,
+                vm,
+                vcpu,
+                _memory: memory,
+            }
+        }
+
+        /// The port that it reaches for, or why it does not within a while.
+        fn runs(mut self) -> (Self, Result<u16, String>) {
+            extern "C" fn kicked(_: libc::c_int) {}
+            // SAFETY: the handler does nothing: the signal ends KVM_RUN by itself.
+            unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = kicked as *const () as usize;
+                libc::sigaction(libc::SIGUSR2, &raw const action, std::ptr::null_mut());
+            }
+            let running = std::thread::spawn(move || {
+                let did = match self.vcpu.run() {
+                    Ok(VcpuExit::IoOut(port, _)) => Ok(port),
+                    other => Err(format!("{other:?}")),
+                };
+                (self, did)
+            });
+            std::thread::sleep(Duration::from_millis(200));
+            if !running.is_finished() {
+                // SAFETY: the thread is joined only below.
+                unsafe { libc::pthread_kill(running.as_pthread_t(), libc::SIGUSR2) };
+            }
+            running.join().unwrap()
+        }
+    }
+
+    /// Each server's processor has halted at some time, or not. The state it is given is that of one that works.
+    #[test]
+    #[ignore = "needs /dev/kvm"]
+    fn a_processor_that_had_halted_goes_on_with_what_it_is_given() {
+        const HALTS: [u8; 3] = [0xf4, 0xeb, 0xfd];
+        const REACHES_FOR_A_PORT: [u8; 2] = [0xe6, 0x42];
+        for program in [false, true] {
+            let there = One::new(&REACHES_FOR_A_PORT, program);
+            let msrs = msrs(&there.kvm, &there.vcpu, None).unwrap();
+            let carrier = Carrier::of(msrs, hertz(&there.vcpu).unwrap());
+            let mut carried = Vec::new();
+            let time = carrier.take_chips(&there.vm, &there.vcpu, &mut carried);
+            let time = time.unwrap();
+            carrier.take(&there.vcpu, &mut carried).unwrap();
+
+            let (here, halted) = One::new(&HALTS, false).runs();
+            assert!(halted.is_err_and(|error| error.contains("EINTR") || error.contains("(4)")));
+            let memory = &here._memory.guest;
+            memory
+                .write_slice(&REACHES_FOR_A_PORT, GuestAddress(0x1000))
+                .unwrap();
+            let mut from = &carried[..];
+            let offset = carrier.set_chips(&here.vm, &mut from, time.read(), None);
+            carrier.set(&here.vcpu, &mut from, offset.unwrap()).unwrap();
+            assert_eq!(here.runs().1, Ok(0x42), "in a program: {program}");
+        }
     }
 }
