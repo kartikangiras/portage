@@ -1441,6 +1441,8 @@ impl Side {
             heard.changed.len(),
             whole.len(),
         ));
+        // Much of a third server's may have come through here while they were away, and that one was not asked since.
+        self.is_full();
         Ok(())
     }
 

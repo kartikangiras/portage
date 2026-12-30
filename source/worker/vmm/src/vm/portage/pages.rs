@@ -80,10 +80,12 @@ fn most_sealed(pages: u32) -> u32 {
 }
 
 /// What a server needs beside its part of a machine of `memory` bytes: this vmm's own, what is noted of each page, and
-/// the other server's pages that are kept here, of which twice as many are until the processors leave.
-pub fn beside(memory: u64) -> u64 {
+/// the other server's pages that are kept here, of which twice as many are until the processors leave. The home of one that
+/// `several` lend to has as many again, for what they have of each other's is there too.
+pub fn beside(memory: u64, several: bool) -> u64 {
     let pages = u32::try_from(memory / PAGE as u64).unwrap_or(u32::MAX);
     let kept = 2 * u64::from(most_kept(pages)) + u64::from(most_sealed(pages));
+    let kept = kept << u32::from(several);
     OWN + u64::from(pages) * NOTED + kept * PAGE as u64
 }
 
@@ -266,8 +268,10 @@ struct Share {
     both: Vec<Both>,
     /// Those that the host watches: they went into it at the crossing `until`.
     sealed: Vec<Both>,
-    /// How many of each are guests here, and belong to the other place.
+    /// How many of each are guests here, and belong to the other place; and how many of these a third place has from here,
+    /// and cannot go before they are gone there.
     guests: [usize; 2],
+    passed: [usize; 2],
     /// Each page of `both` as it was when the two places last had the same.
     was: Slots,
     /// The chunks that belong to somebody by now, of which the other place has not heard.
@@ -282,6 +286,7 @@ impl Share {
             both: Vec::new(),
             sealed: Vec::new(),
             guests: [0; 2],
+            passed: [0; 2],
             was: Slots::new(size)?,
             news: Vec::new(),
         })
@@ -306,6 +311,11 @@ impl Share {
         };
         self.at[both.page as usize] = (list.len() as u32 + 1) | mark;
         list.push(both);
+    }
+
+    /// How many guests can go that are looked at.
+    fn going(&self) -> usize {
+        self.guests[0] - self.passed[0]
     }
 
     /// `page`, at both and not sealed, as it was.
@@ -524,6 +534,8 @@ pub struct Fault {
 pub struct Pages {
     me: Place,
     total: u32,
+    /// How many servers lend to the machine, there or not. They share what is kept of others' pages.
+    lend: u32,
     file: Arc<File>,
     /// The machine's memory as the machine itself reaches it: an access of a page that is not here waits.
     stretches: Vec<Stretch>,
@@ -620,11 +632,50 @@ impl Table {
     fn add(&mut self, share: usize, both: Both, sealed: bool) {
         let guest = self.owner[both.page as usize] == self.shares[share].with;
         self.shares[share].add(both, sealed, guest);
+        if let Some(passed) = self.passes(share, both.page) {
+            *passed += 1;
+        }
     }
 
     fn remove(&mut self, share: usize, page: u32) -> Option<Both> {
         let guest = *self.owner.get(page as usize)? == self.shares[share].with;
+        if let Some(passed) = self.passes(share, page) {
+            *passed -= 1;
+        }
         self.shares[share].remove(page, guest)
+    }
+
+    /// The count of guests at a third place, if `page` is among them for no other reason than that `share` has it.
+    fn passes(&mut self, share: usize, page: u32) -> Option<&mut usize> {
+        if self.shares.len() == 1 || !self.shares[share].has(page) {
+            return None;
+        }
+        let of = self.share(self.owner[page as usize])?;
+        let others = self.shares.iter().enumerate();
+        let others = others.filter(|(at, other)| *at != of && other.has(page));
+        let others = others.count();
+        let counts = match share == of {
+            true => others > 0,
+            false => others == 1 && self.shares[of].has(page),
+        };
+        let of = &mut self.shares[of];
+        let sealed = usize::from(of.seals(page));
+        counts.then_some(&mut of.passed[sealed])
+    }
+
+    /// How many guests of each share are at a third place, too: of those that are looked at, and of the sealed ones.
+    fn passed(&self) -> Vec<[usize; 2]> {
+        let third = |share: usize, both: &&Both| {
+            let mut others = self.shares.iter().enumerate();
+            self.owner[both.page as usize] == self.shares[share].with
+                && others.any(|(at, other)| at != share && other.has(both.page))
+        };
+        let shares = self.shares.iter().enumerate();
+        let passed = shares.map(|(at, share)| {
+            [&share.both, &share.sealed]
+                .map(|list| list.iter().filter(|both| third(at, both)).count())
+        });
+        passed.collect()
     }
 
     /// How many crossings there were, and what counts for one.
@@ -683,12 +734,13 @@ impl Table {
 
 impl Pages {
     /// The memory of a machine that starts now, all of it nobody's, as its server `me` has it: with `room` for so many
-    /// bytes of it, and beside other `places` that have room for so many.
+    /// bytes of it, and beside other `places` that have room for so many. So many servers `lend` to it, there or not yet.
     pub fn new(
         me: Place,
         guest: &GuestMemoryMmap,
         room: u64,
         places: &[(Place, u64)],
+        lend: usize,
     ) -> anyhow::Result<Self> {
         let mut stretches = Vec::new();
         let mut file = None;
@@ -716,9 +768,13 @@ impl Pages {
         let shares = places.iter().map(|(with, _)| Share::new(*with, size));
         let shares = shares.collect::<io::Result<_>>();
         let chunks = size.div_ceil(CHUNK);
+        let lend = u32::try_from(lend.max(1))?;
+        // The home has what is kept of all that lend together, and each of these its part.
+        let kept = most_kept(total) / if me == HOME { 1 } else { lend };
         Ok(Self {
             me,
             total,
+            lend,
             plain: Area::new(size, Some(&file)).context("cannot map the machine's memory")?,
             file,
             stretches,
@@ -744,7 +800,7 @@ impl Pages {
                 asks: 0,
                 crossings: 0,
                 brought: 0,
-                for_one: u64::from(most_kept(total)) / KEPT,
+                for_one: (u64::from(kept) / KEPT).max(1),
             }),
         })
     }
@@ -923,17 +979,18 @@ impl Pages {
         self.fuller(2.0)
     }
 
-    /// The place of whose pages more than so many times as many are here as are kept.
+    /// The place of whose pages more than so many times as many are here as are kept, and the most of all. Those that a
+    /// third place has from here do not count: they could not go.
     pub fn fuller(&self, times: f64) -> Option<Place> {
         let table = lock(&self.table);
-        let most = (f64::from(self.most(&table)) * times) as usize;
-        let full = table.shares.iter().find(|share| share.guests[0] > most);
-        full.map(|share| share.with)
+        let most = (f64::from(self.most()) * times) as usize;
+        let full = table.shares.iter().max_by_key(|share| share.going())?;
+        (full.going() > most).then_some(full.with)
     }
 
-    /// How many pages of one other place's are kept here at most: it shares with the others that lend.
-    fn most(&self, table: &Table) -> u32 {
-        most_kept(self.total) / lenders(table)
+    /// How many pages of one other place's are kept here at most.
+    fn most(&self) -> u32 {
+        most_kept(self.total) / self.lend
     }
 
     /// It was in vain that the processors went to the chunk of `page`: next time more has to speak for it. What they
@@ -1162,8 +1219,8 @@ impl Pages {
         for &page in &changed.pages {
             table.stale[page as usize] = true;
         }
-        let mut dropped = table.go_back(share, false, self.most(table));
-        let sealed = most_sealed(self.total) / lenders(table);
+        let mut dropped = table.go_back(share, false, self.most());
+        let sealed = most_sealed(self.total) / self.lend;
         dropped.extend(table.go_back(share, true, sealed));
         let unkept = dropped.iter().copied();
         Changes {
@@ -1485,6 +1542,10 @@ impl Pages {
                 table.add(disk, both, sealed);
             }
         }
+        // What that server had from here of a third one's it has no more.
+        for (share, passed) in table.passed().into_iter().enumerate() {
+            table.shares[share].passed = passed;
+        }
         Ok(())
     }
 
@@ -1674,12 +1735,6 @@ impl Pages {
     }
 }
 
-/// How many servers lend to the machine, as far as this one's share of its memory goes: one at least.
-fn lenders(table: &Table) -> u32 {
-    let lends = table.shares.iter().filter(|share| share.with != DISK);
-    (lends.count() as u32).max(1)
-}
-
 /// How many pages `bytes` have room for, in whole chunks.
 fn whole_chunks(bytes: u64) -> u32 {
     let chunks = bytes / CHUNK as u64;
@@ -1819,7 +1874,8 @@ mod tests {
                 }
             }
             let room = self.rooms[server];
-            let pages = Pages::new(place(server), &made.guest, room, &places).unwrap();
+            let lend = self.rooms.len() - 1;
+            let pages = Pages::new(place(server), &made.guest, room, &places, lend).unwrap();
             (pages, made.guest)
         }
 
@@ -1893,8 +1949,9 @@ mod tests {
             {
                 let table = lock(&here.table);
                 let share = &table.shares[table.share(place(to)).unwrap()];
-                // What a third server has from here stays.
-                assert!(self.pages.len() > 2 || share.guests[0] <= here.most(&table) as usize);
+                assert!(share.going() <= here.most() as usize);
+                let passed = table.shares.iter().map(|share| share.passed);
+                assert!(passed.eq(table.passed()), "miscounted");
             }
             if let (Some(page), 0..20) = (self.went_for[to], self.did) {
                 self.pages[to].in_vain(page);
@@ -2436,6 +2493,45 @@ mod tests {
         all_go(&machine, 1);
         machine.tidies();
         assert!(kept(&machine, 4) && machine.pages[0].counts().both == 0);
+        machine.whole();
+    }
+
+    #[test]
+    fn what_a_third_server_has_from_the_home_calls_nobody_to_take_it_back() {
+        let mut machine = Machine::new(80, &[16, 16, 16, 16, 16], true, 1);
+        for page in 0..machine.pages[0].total {
+            machine.reach(page, true);
+        }
+        let of = |machine: &Machine, server: usize| -> Vec<u32> {
+            let table = lock(&machine.pages[0].table);
+            let whose = table.owner.iter().enumerate();
+            let its = whose.filter(|(_, whose)| **whose == place(server));
+            its.map(|(page, _)| page as u32).collect()
+        };
+        let works = |machine: &mut Machine, at: usize, with: &[u32]| {
+            machine.cross(at, None);
+            for _ in 0..1000 {
+                let page = with[machine.any(with.len() as u64) as usize];
+                machine.reach(page, true);
+            }
+            machine.cross(0, None);
+        };
+        // The others that lend work with the first one's memory, each with a part of its own, and keep some of it.
+        let its = of(&machine, 1);
+        for (at, part) in its.chunks(its.len().div_ceil(3)).enumerate() {
+            works(&mut machine, 2 + at, part);
+        }
+        machine.cross(1, None);
+        machine.cross(0, None);
+        // What is left here of it cannot go.
+        assert_eq!(machine.pages[0].full(), None);
+        // And it does not hide what comes to be too much now, with which the first one works.
+        let its = of(&machine, 2);
+        works(&mut machine, 1, &its);
+        assert_eq!(machine.pages[0].full(), Some(place(2)));
+        machine.cross(2, None);
+        machine.cross(0, None);
+        assert_eq!(machine.pages[0].full(), None);
         machine.whole();
     }
 

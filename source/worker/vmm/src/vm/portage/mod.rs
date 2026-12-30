@@ -92,7 +92,8 @@ pub fn borrows(memory: u64, most: u64, fittings: &mut Fittings) -> anyhow::Resul
     };
     // It never grows larger than all of the servers together.
     let most = most.max(memory);
-    let here = left(&std::fs::read_to_string("/proc/meminfo")?, most);
+    let several = offer.lends.len() > 1;
+    let here = left(&std::fs::read_to_string("/proc/meminfo")?, most, several);
     let here = here.context("this server does not say how much memory it has left")?;
     if let Some(home) = offer.home(memory, most, here)? {
         tracing::info!(
@@ -164,9 +165,10 @@ impl Offer {
     }
 }
 
-/// What a server with `total` bytes of memory needs beside its part of a machine of `memory` bytes.
-pub fn kept(total: u64, memory: u64) -> u64 {
-    KEPT.max(total / KEPT_PART) + pages::beside(memory) + behind(memory)
+/// What a server with `total` bytes of memory needs beside its part of a machine of `memory` bytes, which `several` lend to
+/// if it is the machine's home.
+pub fn kept(total: u64, memory: u64, several: bool) -> u64 {
+    KEPT.max(total / KEPT_PART) + pages::beside(memory, several) + behind(memory)
 }
 
 /// How much a server that lends may have of a machine of `memory` bytes that its home's disk does not have as it is.
@@ -174,14 +176,15 @@ pub fn behind(memory: u64) -> u64 {
     (memory / BEHIND_PART).clamp(BEHIND_LEAST, BEHIND_MOST)
 }
 
-/// How much of a machine of `memory` bytes a server can hold, in whole chunks, as its /proc/meminfo has it.
-fn left(meminfo: &str, memory: u64) -> Option<u64> {
+/// How much of a machine of `memory` bytes a server can hold, in whole chunks, as its /proc/meminfo has it; `several` as
+/// for [`kept`].
+fn left(meminfo: &str, memory: u64, several: bool) -> Option<u64> {
     let field = |name: &str| -> Option<u64> {
         let line = meminfo.lines().find_map(|line| line.strip_prefix(name))?;
         let kib: u64 = line.split_whitespace().next()?.parse().ok()?;
         Some(kib << 10)
     };
-    let kept = kept(field("MemTotal:")?, memory);
+    let kept = kept(field("MemTotal:")?, memory, several);
     let left = field("MemAvailable:")?.saturating_sub(kept);
     Some(left / pages::CHUNK as u64 * pages::CHUNK as u64)
 }
@@ -206,10 +209,10 @@ pub struct Laid {
     watch: JoinHandle<()>,
 }
 
-/// How much of a machine this server can hold that has `held` of it already, and `more` for what it needs beside it; of
-/// one of `memory` bytes, and no more than `most`.
-fn holds(held: u64, more: u64, memory: u64, most: u64) -> anyhow::Result<u64> {
-    let left = left(&std::fs::read_to_string("/proc/meminfo")?, memory);
+/// How much of a machine its home can hold that has `held` of it already, and `more` for what it needs beside it; of one of
+/// `memory` bytes, which `several` lend to, and no more than `most`.
+fn holds(held: u64, more: u64, memory: u64, several: bool, most: u64) -> anyhow::Result<u64> {
+    let left = left(&std::fs::read_to_string("/proc/meminfo")?, memory, several);
     let left = left.context("this server does not say how much memory it has left")?;
     Ok(most.min(held + left + more))
 }
@@ -256,7 +259,7 @@ pub fn lay(guest: &GuestMemoryMmap, size: u64, ordered: Ordered) -> anyhow::Resu
     };
     // Those that lend come to it as they are there.
     let disk = keeper.as_ref().map(|_| (DISK, size));
-    let laid = lay_as(HOME, guest, home, disk.as_slice())?;
+    let laid = lay_as(HOME, guest, home, disk.as_slice(), ordered.lends.len())?;
     Ok(Laid {
         home,
         lends: ordered.lends,
@@ -271,8 +274,9 @@ fn lay_as(
     guest: &GuestMemoryMmap,
     room: u64,
     places: &[(Place, u64)],
+    lend: usize,
 ) -> anyhow::Result<Laid> {
-    let pages = Arc::new(Pages::new(me, guest, room, places)?);
+    let pages = Arc::new(Pages::new(me, guest, room, places, lend)?);
     let side = Arc::new(OnceLock::new());
     let stop = EventFd::new(EFD_NONBLOCK)?;
     let watch = {
@@ -408,10 +412,10 @@ mod tests {
         let says = |total: u64, available: u64, memory: u64| {
             let meminfo =
                 format!("MemTotal: {total} kB\nMemFree: 1 kB\nMemAvailable: {available} kB\n");
-            left(&meminfo, memory)
+            left(&meminfo, memory, false)
         };
         let whole = |bytes: u64| bytes / pages::CHUNK as u64 * pages::CHUNK as u64;
-        let own = pages::beside(6 * GIB) + behind(6 * GIB);
+        let own = pages::beside(6 * GIB, false) + behind(6 * GIB);
         assert_eq!(
             says(8 << 20, 7 << 20, 6 * GIB),
             Some(whole(7 * GIB - GIB / 4 - own))
@@ -421,10 +425,10 @@ mod tests {
             Some(whole(GIB - KEPT - own))
         );
         assert_eq!(says(2 << 20, 1024, 6 * GIB), Some(0));
-        assert_eq!(left("MemTotal: 1 kB\n", GIB), None);
+        assert_eq!(left("MemTotal: 1 kB\n", GIB, false), None);
         // Measured beside a server's part: 200 MiB for a machine of 1500 MiB, 410 for one of 6000, and 660 for one of
         // 34304 that kept few of the other server's pages.
-        let mib = |memory: u64| pages::beside(memory << 20) >> 20;
+        let mib = |memory: u64| pages::beside(memory << 20, false) >> 20;
         assert!((200..280).contains(&mib(1500)), "{}", mib(1500));
         assert!((410..480).contains(&mib(6000)), "{}", mib(6000));
         assert!((660..1024).contains(&mib(34304)), "{}", mib(34304));

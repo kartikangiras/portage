@@ -186,6 +186,7 @@ fn build(hello: &[u8], most: u64) -> anyhow::Result<Built> {
         (LENDS..DISK).contains(&place),
         "no server that lends has the number {place}"
     );
+    let lend = read.word()? as usize;
     let away = read.long()?;
     let (kept, behind) = (read.word()? != 0, read.long()?);
     anyhow::ensure!(
@@ -194,7 +195,7 @@ fn build(hello: &[u8], most: u64) -> anyhow::Result<Built> {
         most >> 20,
         away >> 20
     );
-    let here = left(&std::fs::read_to_string("/proc/meminfo")?, size);
+    let here = left(&std::fs::read_to_string("/proc/meminfo")?, size, false);
     let here = here.context("this server does not say how much memory it has left")?;
     anyhow::ensure!(
         away.min(size) <= here,
@@ -209,7 +210,7 @@ fn build(hello: &[u8], most: u64) -> anyhow::Result<Built> {
     let vm = Arc::new(kvm.create_vm().context("cannot create a virtual machine")?);
     carried::stay_when_idle(&vm)?;
     let made = memory::make(&memory::Backing::Plain, start, more)?;
-    let laid = lay_as(place, &made.guest, away, &[(HOME, size)])?;
+    let laid = lay_as(place, &made.guest, away, &[(HOME, size)], lend)?;
     let log = kept.then(|| Log::of(&vm, &made.guest)).transpose()?;
     memory::register(&vm, &made.guest, log.is_some())?;
     let irqchip = arch::create(&vm, crate::fitting::InterruptController::GicV3, cpus)?;

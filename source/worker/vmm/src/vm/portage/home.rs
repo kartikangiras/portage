@@ -142,6 +142,7 @@ impl Hello {
             .long(self.size)
             .long(self.more)
             .word(u32::from(place))
+            .word(self.lends.len() as u32)
             .long(lends.memory)
             .word(u32::from(self.kept))
             .long(self.behind)
@@ -671,7 +672,8 @@ impl Wide {
             "a machine that lives on several servers does not shrink"
         );
         let most = home.hello.size + home.hello.more;
-        let room = super::holds(here, taken(), most, home.room)?;
+        let several = home.hello.lends.len() > 1;
+        let room = super::holds(here, taken(), most, several, home.room)?;
         side.pages.has_room(room);
         if size > room {
             lock(&home.refused).take();

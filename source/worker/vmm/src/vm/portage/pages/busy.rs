@@ -287,7 +287,7 @@ impl Pages {
             return Vec::new();
         };
         let share = &table.shares[at];
-        let over = share.guests[0].saturating_sub(self.most(&table) as usize);
+        let over = share.going().saturating_sub(self.most() as usize);
         let over = over.min(most);
         let goes = |page: u32| {
             let mut others = table.shares.iter().enumerate();
@@ -477,7 +477,7 @@ mod tests {
     fn home() -> (Pages, GuestMemoryMmap, usize) {
         let size = 4 * CHUNK as u64;
         let made = memory::make(&Backing::Plain, size, 0).unwrap();
-        let pages = Pages::new(HOME, &made.guest, size, &[(LENDS, size)]).unwrap();
+        let pages = Pages::new(HOME, &made.guest, size, &[(LENDS, size)], 1).unwrap();
         let at = pages.stretches[0].host;
         for page in 0..pages.total {
             pages.take(page, HOME).unwrap();

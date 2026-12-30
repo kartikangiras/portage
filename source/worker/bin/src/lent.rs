@@ -78,11 +78,13 @@ pub fn key(node: Option<&NodeKey>) -> Key {
     node.map_or_else(Key::default, |node| Key::of(node.expose()))
 }
 
-/// What this worker lends and what it borrows, in bytes.
+/// What this worker lends and what it borrows, in bytes, and whether it borrows
+/// from several.
 #[derive(Debug, Clone, Copy, Default)]
 struct Shared {
     lent: u64,
     borrowed: u64,
+    several: bool,
 }
 
 /// Set once, as the worker starts.
@@ -104,6 +106,7 @@ pub fn told(lend: Option<Lent>, borrow: &[Lent]) -> anyhow::Result<()> {
     let _ = SHARED.set(Shared {
         lent: lend.map_or(0, |lent| lent.memory),
         borrowed: borrow.iter().map(|lent| lent.memory).sum(),
+        several: borrow.len() > 1,
     });
     Ok(())
 }
@@ -184,7 +187,7 @@ impl Shared {
     ) -> (u64, Option<u64>) {
         let kept = match self.lent + self.borrowed {
             0 => 0,
-            shared => kept(total, total + shared),
+            shared => kept(total, total + shared, self.several),
         };
         let own = total.saturating_sub(self.lent + kept);
         let theirs = own + self.borrowed;
@@ -200,7 +203,7 @@ impl Shared {
     /// and what its vmm needs beside that.
     fn left(self, total: u64, available: u64, spread: Option<Spread>, lending: u64) -> u64 {
         let promised = spread.map_or(0, |spread| {
-            untouched(spread) + kept(total, total + self.borrowed)
+            untouched(spread) + kept(total, total + self.borrowed, self.several)
         });
         available.saturating_sub(self.lent.saturating_sub(lending) + promised)
     }
@@ -208,18 +211,18 @@ impl Shared {
     fn needs(self, memory: u64, total: u64, available: u64) -> u64 {
         match memory <= available {
             true => memory,
-            false => memory.saturating_sub(self.borrowed) + kept(total, memory),
+            false => memory.saturating_sub(self.borrowed) + kept(total, memory, self.several),
         }
     }
 }
 
 #[cfg(target_arch = "x86_64")]
-fn kept(total: u64, memory: u64) -> u64 {
-    virtax_vmm::vm::portage::kept(total, memory)
+fn kept(total: u64, memory: u64, several: bool) -> u64 {
+    virtax_vmm::vm::portage::kept(total, memory, several)
 }
 
 #[cfg(not(target_arch = "x86_64"))]
-fn kept(_total: u64, _memory: u64) -> u64 {
+fn kept(_total: u64, _memory: u64, _several: bool) -> u64 {
     0
 }
 
@@ -378,9 +381,9 @@ mod tests {
     fn what_a_worker_lends_is_not_its_machines() {
         let lends = Shared {
             lent: 4 * GIB,
-            borrowed: 0,
+            ..Shared::default()
         };
-        let kept = kept(16 * GIB, 20 * GIB);
+        let kept = kept(16 * GIB, 20 * GIB, false);
         let (theirs, in_use) = lends.of_machines(16 * GIB, Some(5 * GIB), None, 3 * GIB);
         assert_eq!(theirs, 12 * GIB - kept);
         assert_eq!(in_use, Some(2 * GIB), "a lent page counts once");
@@ -389,10 +392,10 @@ mod tests {
     #[test]
     fn what_a_worker_borrows_is_its_machines_but_for_what_one_was_promised() {
         let borrows = Shared {
-            lent: 0,
             borrowed: 4 * GIB,
+            ..Shared::default()
         };
-        let theirs = 20 * GIB - kept(16 * GIB, 20 * GIB);
+        let theirs = 20 * GIB - kept(16 * GIB, 20 * GIB, false);
         assert_eq!(
             borrows.of_machines(16 * GIB, Some(GIB), None, 0),
             (theirs, Some(GIB))
@@ -416,7 +419,7 @@ mod tests {
             (theirs, Some(theirs)),
             "nothing is left beside one that has all of both"
         );
-        let beside = kept(16 * GIB, 20 * GIB);
+        let beside = kept(16 * GIB, 20 * GIB, false);
         assert_eq!(borrows.left(16 * GIB, 9 * GIB, None, 0), 9 * GIB);
         assert_eq!(
             borrows.left(16 * GIB, 9 * GIB, one(8, 5, 1), 0),
@@ -427,17 +430,17 @@ mod tests {
     #[test]
     fn a_machine_starts_where_the_other_worker_holds_what_does_not_fit() {
         let borrows = Shared {
-            lent: 0,
             borrowed: 4 * GIB,
+            ..Shared::default()
         };
         let needs = |memory| borrows.needs(memory, 16 * GIB, 10 * GIB);
         assert_eq!(needs(9 * GIB), 9 * GIB, "it fits here");
-        let beside = kept(16 * GIB, 12 * GIB);
+        let beside = kept(16 * GIB, 12 * GIB, false);
         assert_eq!(needs(12 * GIB), 8 * GIB + beside);
         assert!(needs(14 * GIB) > 10 * GIB, "it fits on both no more");
         let lends = Shared {
             lent: 4 * GIB,
-            borrowed: 0,
+            ..Shared::default()
         };
         assert_eq!(lends.left(16 * GIB, 10 * GIB, None, GIB), 7 * GIB);
     }
