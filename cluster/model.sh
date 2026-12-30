@@ -1,5 +1,5 @@
 #!/bin/bash
-# model.sh URL [TOKENS]: a language model that is loaded straight into a machine's memory, and answers there.
+# model.sh URL [TOKENS [FOLDER]]: a language model that is loaded straight into a machine's memory, and answers there.
 #
 # It runs inside a machine that was made from the image ghcr.io/ggml-org/llama.cpp:server. No disk is asked to hold the
 # model: it comes over the network into a file in memory, and llama.cpp works on that. Each question is answered with
@@ -7,9 +7,12 @@
 # llama.cpp then says of its speed is told. In the end the file is read once more: if its SHA-256 is the one that Hugging Face
 # has noted for it, then every byte of the model is still right.
 #
+# With FOLDER, the model goes there, onto the machine's disk, and llama.cpp reads what it needs of it each time it has no room
+# to keep it in memory: this is what one would do without a second server.
+#
 # /tmp/tokens says when each token came. `touch /tmp/ask` has the questions asked once more, `touch /tmp/close` ends it.
 set -euo pipefail
-url=$1 tokens=${2:-200} model=/mnt/model.gguf at=http://127.0.0.1:8080
+url=$1 tokens=${2:-200} model=${3:-/mnt}/model.gguf at=http://127.0.0.1:8080
 questions=(
     "Why does a ship float although steel is heavier than water?"
     "How does a canal lock lift a boat? Explain it in a few sentences."
@@ -19,6 +22,7 @@ say() { printf '%6d s  %s\n' "$SECONDS" "$*"; }
 mib() { awk -v what="$1:" '$1 == what {print int($2 / 1024)}' /proc/meminfo; }
 
 mount -t tmpfs -o size=1T,mode=755 none /mnt
+mkdir -p "$(dirname "$model")"
 say "$(nproc) processors, $(mib MemTotal) MiB of memory"
 
 # Hugging Face says how long a file is and what its SHA-256 is before it sends one on to where the file lies.
@@ -69,4 +73,4 @@ done
 kill "$server"
 wait "$server" 2> /dev/null || true
 is=$(sha256sum "$model" | cut -d' ' -f1)
-[ "$is" = "$sum" ] && say "done: the SHA-256 of the model in memory is still the right one" || say "done: WRONG: the SHA-256 is $is, not ${sum:-known}"
+[ "$is" = "$sum" ] && say "done: the SHA-256 of the model is still the right one" || say "done: WRONG: the SHA-256 is $is, not ${sum:-known}"

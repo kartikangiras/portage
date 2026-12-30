@@ -1,5 +1,5 @@
 #!/bin/bash
-# bank.sh FIRST ACCOUNTS [SECONDS]: a bank whose books outgrow their server, in one PostgreSQL that is started once.
+# bank.sh FIRST ACCOUNTS [SECONDS [SWAP]]: a bank whose books outgrow their server, in one PostgreSQL that is started once.
 #
 # It runs inside a machine that was made from the image postgres:17, and keeps all of its data in memory. The bank opens with
 # FIRST accounts. From then on two clients move money between accounts, tellers and branches, each over one connection that
@@ -8,16 +8,25 @@
 # reads all of the books in one query: what all accounts hold must be what all tellers and all branches hold, and what the
 # history of the transactions adds up to.
 #
+# With SWAP, the machine's Linux has that many MiB of its disk to put into what it has no room for in memory: this is what one
+# would do without a second server.
+#
 # From outside, `touch /tmp/uneven` has the clients use the newest accounts far more often than the others, `touch /tmp/audit`
 # asks for an audit now, and `touch /tmp/close` ends it.
 set -euo pipefail
-first=$1 most=$2 alone=${3:-180} data=/mnt/data more=1000000
+first=$1 most=$2 alone=${3:-180} swap=${4:-0} data=/mnt/data more=1000000
 as() { gosu postgres "$@"; }
 sql() { as psql -h /tmp -d postgres -X -A -t -F ' ' -v ON_ERROR_STOP=1 -c "$1"; }
 say() { printf '%6d s  %s\n' "$SECONDS" "$*"; }
 mib() { awk -v what="$1:" '$1 == what {print int($2 / 1024)}' /proc/meminfo; }
 size() { sql "select pg_database_size('postgres') >> 20"; }
 
+if [ "$swap" != 0 ]; then
+    fallocate -l "${swap}M" /swap
+    chmod 600 /swap
+    mkswap /swap > /dev/null
+    swapon /swap
+fi
 # As large as it may ever get: what is left of the machine's memory is looked at before more is put in.
 mount -t tmpfs -o size=1T,mode=755 none /mnt
 install -d -o postgres -m 700 "$data"
@@ -79,7 +88,7 @@ opens() { # more accounts, for as long as there are fewer than there are to be
     say "new accounts are opened, up to $most"
     while [ "$has" -lt "$most" ] && [ ! -e /tmp/close ]; do
         # What this machine's Linux needs beside its files, and what the next million takes.
-        if [ "$(mib MemAvailable)" -lt 900 ]; then
+        if [ $(($(mib MemAvailable) + $(mib SwapFree))) -lt 900 ]; then
             [ -n "$waits" ] || say "$has accounts, $(size) MiB: no memory is left for more, so new accounts wait"
             waits=yes
             sleep 1
