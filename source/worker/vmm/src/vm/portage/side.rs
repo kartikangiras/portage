@@ -156,6 +156,11 @@ fn size(run: Run) -> usize {
     run.count().max(1).next_power_of_two().trailing_zeros() as usize
 }
 
+/// Whether `run` is brought for somebody who goes through memory.
+fn through(run: Run) -> bool {
+    run.step == 1 && run.length() >= THROUGH
+}
+
 fn count(counter: &AtomicU64, more: u64) {
     counter.fetch_add(more, Ordering::Relaxed);
 }
@@ -530,7 +535,8 @@ impl Side {
             (state.asked, state.went_for, state.from) = (None, None, None);
             state.cost
         };
-        lock(&self.hunger).come(now(), cost);
+        let processors = self.processors.vcpus().len();
+        lock(&self.hunger).come(now(), processors, cost);
         count(&self.counts.back, 1);
         self.hold(true);
         drop(crossing);
@@ -580,6 +586,9 @@ impl Side {
         match self.pages.choose(fault.page, fault.thread, processor) {
             Choice::Mine => self.pages.make(fault.page)?,
             Choice::Wake => self.pages.wake(fault.page, 1),
+            Choice::Coming if processor => {
+                lock(&self.hunger).waits_too(fault.thread, fault.page, now());
+            }
             Choice::Coming => {}
             Choice::Take => self.pages.take(fault.page, self.me)?,
             Choice::Bring {
@@ -591,11 +600,18 @@ impl Side {
                 let began = now();
                 let goes = may_go && !new && from != DISK && {
                     let processors = self.processors.vcpus().len();
-                    let each = self.each();
+                    let (each, full) = (self.each(), self.pages.full() == Some(from));
                     let mut hunger = lock(&self.hunger);
                     hunger.asks(fault.thread, from, much);
-                    hunger.go(began, self.me, from, processors, cost, each)
-                        || self.pages.full() == Some(from)
+                    hunger.go(
+                        began,
+                        self.me,
+                        (from, fault.page),
+                        processors,
+                        cost,
+                        each,
+                        full,
+                    )
                 };
                 if goes {
                     stuck.push_back((fault, began));
@@ -700,7 +716,7 @@ impl Side {
             let ended = now();
             Took::learn(&mut lock(&self.took)[size(run)].disk, ended - began);
             if let Some(thread) = thread {
-                lock(&self.hunger).waited(thread, began, ended);
+                lock(&self.hunger).came(run, thread, began, ended);
             }
             return Ok(None);
         }
@@ -762,14 +778,13 @@ impl Side {
             (now() - began) * 1e3
         ));
         count(&self.counts.brought, u64::from(run.count()));
-        let through = run.step == 1 && run.length() >= THROUGH;
-        if self.me == HOME
-            && processor
-            && !through
-            && let Some(ago) = self.pages.needed(run)
-        {
-            lock(&self.needed).pages.push((from, run, ago));
-            self.needs.notify_one();
+        if self.me == HOME && processor {
+            if through(run) {
+                self.pages.gone_through(run);
+            } else if let Some(ago) = self.pages.needed(run) {
+                lock(&self.needed).pages.push((from, run, ago));
+                self.needs.notify_one();
+            }
         }
         Ok(())
     }
@@ -1045,7 +1060,7 @@ impl Side {
                     ended - asking.began,
                 );
                 if let Some(thread) = asking.thread {
-                    lock(&self.hunger).waited(thread, asking.began, ended);
+                    lock(&self.hunger).came(asking.run, thread, asking.began, ended);
                 }
             }
             Some(None) if pages == 0 => {}
@@ -1080,9 +1095,10 @@ impl Side {
                         .map_err(|error| line.lost(error))?;
                     link::answer(&line.link.give, &contents).map_err(|error| line.lost(error))?;
                     count(&self.counts.given, u64::from(run.count()));
-                    let through = run.step == 1 && run.length() >= THROUGH;
-                    if self.me == HOME && !through {
-                        self.pages.asked_there(run);
+                    match through(run) {
+                        _ if self.me != HOME => {}
+                        true => self.pages.gone_through(run),
+                        false => self.pages.asked_there(run),
                     }
                 }
                 Asked::Took { run } => {
@@ -1246,9 +1262,8 @@ impl Side {
                 Why::Device | Why::Called | Why::Full(_) | Why::Due => None,
             };
             if let Some(from) = state.from.filter(|_| line.is_some()) {
-                let processors = self.processors.vcpus().len();
                 let cut = state.went_for.is_none();
-                let verdict = lock(&self.hunger).verdict(began, processors, state.cost, cut);
+                let verdict = lock(&self.hunger).verdict(began, cut);
                 if let Some(from) = self.line(from) {
                     *lock(&from.verdict) = Some(verdict);
                 }
@@ -1531,13 +1546,14 @@ impl Side {
         };
         self.changed.notify_all();
         {
-            let mut hunger = lock(&self.hunger);
+            let processors = self.processors.vcpus().len();
+            let (mut hunger, now) = (lock(&self.hunger), now());
             if let Some(page) = went_for
-                && hunger.learn(heard.verdict)
+                && hunger.learn(now, heard.verdict)
             {
                 self.pages.in_vain(page);
             }
-            hunger.come(now(), cost);
+            hunger.come(now, processors, cost);
         }
         count(&self.counts.came, 1);
         let hunger = format!("{:?} {}", heard.verdict, lock(&self.hunger).says());

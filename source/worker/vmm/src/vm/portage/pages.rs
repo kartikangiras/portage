@@ -26,6 +26,8 @@ use crate::vm::bus::lock;
 
 mod busy;
 
+#[cfg(test)]
+use busy::AGAIN;
 pub use busy::{AT_ONCE, BACK_AT_ONCE, Hand};
 
 pub const PAGE: usize = 4096;
@@ -2824,6 +2826,33 @@ mod tests {
         // It goes to the end of the memory at most, and no further than some way.
         assert_eq!(table.ahead(HOME, 199, 1, true), PER_CHUNK);
         assert_eq!(table.ahead(HOME, 100, 1, true), AHEAD as u32 * PER_CHUNK);
+    }
+
+    #[test]
+    fn what_was_needed_just_before_something_went_through_memory_does_not_count() {
+        let machine = Machine::new(8, &[4, 4], true, 1);
+        let home = &machine.pages[0];
+        let now = home.milliseconds();
+        let long_ago = now.wrapping_add(1 << 30);
+        let first = 1000;
+        {
+            let mut table = lock(&home.table);
+            table.needed[(first - MOST - 1) as usize] = now;
+            table.needed[(first - MOST) as usize] = now;
+            table.needed[(first - 1) as usize] = now | AGAIN;
+            table.needed[(first - 2) as usize] = long_ago;
+            table.needed[(first + 15) as usize] = now;
+            table.needed[(first + 16) as usize] = now;
+        }
+        home.gone_through(Run::new(first, 16, 1));
+        let table = lock(&home.table);
+        let needed = |page: u32| table.needed[page as usize];
+        assert_eq!(needed(first - MOST - 1), now);
+        assert_eq!(needed(first - MOST), 0);
+        assert_eq!(needed(first - 1), 0);
+        assert_eq!(needed(first - 2), long_ago);
+        assert_eq!(needed(first + 15), 0);
+        assert_eq!(needed(first + 16), now);
     }
 
     #[test]

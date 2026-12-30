@@ -32,7 +32,10 @@ const PART: u32 = 16;
 /// How many chunks are looked at at most for one exchange: more is done the next time.
 const LOOKS: usize = 32;
 /// What is noted of when a page of the home's was asked for says with this that it had been before.
-const AGAIN: u32 = 1 << 31;
+pub(super) const AGAIN: u32 = 1 << 31;
+/// Who goes through memory began so many pages before at most, and so many milliseconds ago, when that shows.
+const BEFORE: u32 = MOST;
+const JUST_NOW: u32 = 1000;
 /// What a page's word in the host's tables says of it: that it is there.
 const THERE: u64 = 1 << 63;
 
@@ -209,7 +212,7 @@ impl Pages {
     }
 
     /// How long the machine is here, from one on, for none is never.
-    fn milliseconds(&self) -> u32 {
+    pub(super) fn milliseconds(&self) -> u32 {
         self.began.elapsed().as_millis() as u32 & !AGAIN | 1
     }
 
@@ -221,6 +224,20 @@ impl Pages {
             if table.owner.get(page as usize) == Some(&self.me) {
                 let was = &mut table.needed[page as usize];
                 *was = if *was == 0 { now } else { now | AGAIN };
+            }
+        }
+    }
+
+    /// Something goes through memory in a row and was brought `run` for that, and what was needed just before it, little by
+    /// little, was for the same: none of that counts. For who goes through memory it is best where all the rest of it is.
+    pub fn gone_through(&self, run: Run) {
+        let mut table = lock(&self.table);
+        let now = self.milliseconds();
+        let first = run.first.saturating_sub(BEFORE) as usize;
+        let end = (run.first + run.length()).min(self.total) as usize;
+        for was in &mut table.needed[first..end] {
+            if now.wrapping_sub(*was) & !AGAIN < JUST_NOW {
+                *was = 0;
             }
         }
     }
