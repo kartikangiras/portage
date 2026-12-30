@@ -1,7 +1,7 @@
 #!/bin/bash
 # build.sh: makes all that the programs beside it need, in .built/: virtax 0.1.24 with Portage in it, of that the machine
 # monitor, the guest kernel of that release, and a disk with a small system for the machine. The first time takes some
-# minutes, and nothing is installed.
+# minutes, and nothing is installed. get.sh gets the same from GitHub, where it was built already.
 #
 # It needs Ubuntu 24.04 or the like on x86-64, Rust (https://rustup.rs), and
 #   sudo apt install build-essential busybox-static curl e2fsprogs git iproute2 python3 xz-utils linux-headers-$(uname -r)
@@ -52,25 +52,5 @@ echo "building virtax's machine monitor"
 target=${CARGO_TARGET_DIR:-$virtax/target}
 install -m 755 "$target/release/virtax-vmm" "$target/release/portage-try" "$built/"
 
-if [ ! -f "$built/bzImage" ]; then
-    echo "getting the guest kernel of virtax 0.1.24"
-    from=https://storage.googleapis.com/virtax-releases/releases/0.1.24
-    guest=virtax-guest-x86_64.tar.gz
-    curl -fsSL -o "$built/$guest" "$from/$guest"
-    curl -fsSL "$from/SHA256SUMS" | grep " $guest\$" | (cd "$built" && sha256sum --check --quiet)
-    tar -xzf "$built/$guest" -C "$built" ./bzImage
-    rm "$built/$guest"
-fi
-
-echo "making the machine's disk"
 gcc -O2 -static -pthread -o "$built/check" check.c
-system=$(mktemp -d)
-trap 'rm -rf "$system"' EXIT
-mkdir -p "$system"/{bin,data,dev,etc,proc,sys,tmp}
-cp "$(command -v busybox)" "$system/bin/busybox"
-cp "$built/check" "$system/bin/check"
-install -m 755 init "$system/init"
-rm -f "$built/disk.img"
-truncate -s 200M "$built/disk.img"
-mkfs.ext4 -q -E root_owner=0:0 -d "$system" "$built/disk.img"
-echo "done: sudo ./watch.py shows a machine, and sudo ./run.py checks one"
+./guest.sh

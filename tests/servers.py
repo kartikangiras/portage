@@ -39,7 +39,7 @@ def ready():
     if not os.path.exists("/dev/kvm"):
         sys.exit("this host has no /dev/kvm")
     if not (BUILT / "disk.img").exists():
-        sys.exit("run ./build.sh first")
+        sys.exit("run ./get.sh or ./build.sh first")
     if (os.cpu_count() or 1) < 2:
         sys.exit("this host has one processor, and each server needs one")
     (GROUPS / "cgroup.subtree_control").write_text("+memory +cpuset")

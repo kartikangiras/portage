@@ -1,5 +1,6 @@
 # Has GitHub's own servers do what the README says: walk through every order of events, run virtax's monitor with Portage in
-# it, start a machine that is bigger than its server, and take servers away from it a thousand times.
+# it, start a machine that is bigger than its server, and take servers away from it a thousand times. When all of that went
+# well, tests/get.sh gets what was built here.
 name: Proof
 
 on:
@@ -51,6 +52,7 @@ jobs:
             tests/.built/check
             tests/.built/bzImage
             tests/.built/disk.img
+            tests/.built/virtax/NOTICE
 
   machine:
     name: A machine bigger than its server
@@ -107,3 +109,30 @@ jobs:
       - name: What was written down
         if: failure()
         run: sudo tail -n 40 tests/.built/last-run/{monitor,machine,ask,lender-2,threads}.txt
+
+  offer:
+    name: Let tests/get.sh have it
+    needs: [orders, machine, losses]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: built
+          path: built
+      - name: Put it on the release that get.sh asks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir given
+          cp -R LICENSE LICENSES given/
+          cp built/virtax/NOTICE given/NOTICE-of-virtax
+          install -s -m 755 built/virtax-vmm built/portage-try built/check given/
+          name=$(tests/get.sh --name)
+          tar -C given -cJf "$name" .
+          gh release view built > /dev/null 2>&1 || gh release create built --title "Ready to run" \
+              --notes "What tests/get.sh gets. GitHub's servers built it of the files that it is named after, and all tests had passed before it was put here."
+          gh release upload built "$name" --clobber
