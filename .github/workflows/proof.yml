@@ -1,5 +1,5 @@
 # Has GitHub's own servers do what the README says: walk through every order of events, run virtax's monitor with Portage in
-# it, start a machine that is bigger than its server, and take servers away from it a thousand times. When all of that went
+# it, start a machine that is bigger than its server, and take servers away from it five thousand times. When all of that went
 # well, tests/get.sh gets what was built here.
 name: Proof
 
@@ -42,7 +42,10 @@ jobs:
         run: |
           sudo sysctl -q vm.unprivileged_userfaultfd=1
           cd tests/.built/virtax
-          PATH=$PWD/../zig:$PATH cargo test --release --locked -p virtax-vmm --lib portage::
+          export PATH=$PWD/../zig:$PATH
+          cargo test --release --locked -p virtax-vmm --lib portage::
+          tests=$(cargo test --release --locked -p virtax-vmm --lib --no-run 2>&1 | sed -n 's/^ *Executable .*(\(.*\))$/\1/p')
+          install -s -m 755 "$tests" ../unit-tests
       - uses: actions/upload-artifact@v7
         with:
           name: built
@@ -50,6 +53,7 @@ jobs:
             tests/.built/virtax-vmm
             tests/.built/portage-try
             tests/.built/check
+            tests/.built/unit-tests
             tests/.built/bzImage
             tests/.built/disk.img
             tests/.built/virtax/NOTICE
@@ -79,6 +83,8 @@ jobs:
         run: .github/say.sh "One that no two of its three servers could hold" sudo tests/run.py --servers 3 --machine 2700 --fill 2500 --server 1300 --home 920
       - name: One that loses two of its three servers again and again
         run: .github/say.sh "One that loses two of its three servers, 100 times" sudo tests/lose.py --servers 3 --times 100
+      - name: One without a copy of what the others have, which has to end with the first server that it loses
+        run: .github/say.sh "Without the copy" sudo tests/lose.py --no-copy
       - name: What was written down
         if: failure()
         run: sudo sh -c 'tail -n 40 tests/.built/last-run/*.txt'
@@ -90,7 +96,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v8
@@ -99,11 +105,15 @@ jobs:
           path: tests/.built
       - name: This server
         run: |
-          chmod +x tests/.built/{virtax-vmm,portage-try,check}
+          chmod +x tests/.built/{virtax-vmm,portage-try,check,unit-tests}
           lscpu | grep -E '^(Model name|CPU\(s\)|Virtualization)'; uname -r; free -h | head -2; ls -l /dev/kvm
           cat /sys/devices/system/clocksource/clocksource0/current_clocksource
+          command -v gdb > /dev/null || { sudo apt-get update -q; sudo apt-get install -qy gdb; } > /dev/null
+      - name: Portage's own tests that need its processors
+        run: |
+          .github/say.sh "Portage's own tests on this server's processors" sudo tests/.built/unit-tests --ignored portage::
       - name: Lose a server, again and again
-        run: .github/say.sh "250 lost servers, part ${{ matrix.part }} of 4" sudo tests/lose.py --times 250 --seed ${{ matrix.part }}
+        run: .github/say.sh "250 lost servers, part ${{ matrix.part }} of 20" sudo tests/lose.py --times 250 --seed ${{ matrix.part }}
       - name: What became of each
         if: always()
         run: column -s, -t tests/.built/last-run/losses.csv || true
