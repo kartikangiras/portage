@@ -12,7 +12,8 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use vhost::vhost_user::message::VhostUserConfigFlags;
@@ -59,19 +60,35 @@ const PROTOCOL: u64 = VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits();
 const FIRST_PAUSE: Duration = Duration::from_millis(20);
 const MOST_PAUSE: Duration = Duration::from_secs(1);
 /// How often whoever waits for an answer looks whether its queue was let go, in milliseconds.
-const LOOK: i32 = 200;
+const LOOK: i32 = 50;
+/// How long a queue that is let go still waits for an answer: a storage server that is only slow has given it by then.
+/// One that holds a write back, because the worker's disk is full, gives it when there is room again, and the machine's
+/// processors would stand still until then.
+const HOLDS: Duration = Duration::from_millis(100);
 
 /// A way to the storage server's disk: a socket, and what keeps the disk attached for as long as it is held.
 type Way = (UnixStream, Option<Lease>);
 
 pub struct Served {
     volume: VolumeName,
-    way: Box<dyn Fn() -> anyhow::Result<Way> + Send + Sync>,
-    session: Mutex<Arc<Session>>,
+    way: Arc<dyn Fn() -> anyhow::Result<Way> + Send + Sync>,
+    joined: Mutex<Joined>,
     lanes: u16,
     size: u64,
-    /// For each lane, whether its queue is let go.
-    gone: Vec<AtomicBool>,
+    queues: Vec<Queue>,
+}
+
+/// The connection to the storage server, and the next one where that is on its way.
+struct Joined {
+    session: Arc<Session>,
+    next: Option<JoinHandle<anyhow::Result<Session>>>,
+}
+
+#[derive(Default)]
+struct Queue {
+    /// Whether it is let go, and whether a request was left undone for that.
+    gone: AtomicBool,
+    left: AtomicBool,
 }
 
 /// What the storage server did not do.
@@ -127,15 +144,14 @@ impl Served {
         let session = Session::open(stream, lease, cpus)?;
         Ok(Self {
             volume,
-            way: Box::new(way),
+            way: Arc::new(way),
             lanes: u16::try_from(session.lanes.len())?,
             size: session.size,
-            gone: session
-                .lanes
-                .iter()
-                .map(|_| AtomicBool::new(false))
-                .collect(),
-            session: Mutex::new(Arc::new(session)),
+            queues: session.lanes.iter().map(|_| Queue::default()).collect(),
+            joined: Mutex::new(Joined {
+                session: Arc::new(session),
+                next: None,
+            }),
         })
     }
 
@@ -158,43 +174,71 @@ impl Served {
         lane: usize,
         act: impl Fn(&Session, &AtomicBool) -> Result<(), Undone>,
     ) -> io::Result<()> {
-        let gone = &self.gone[lane];
+        let Queue { gone, left } = &self.queues[lane];
+        let leaves = || {
+            left.store(true, Ordering::Release);
+            Err(io::ErrorKind::Interrupted.into())
+        };
         let mut pause = FIRST_PAUSE;
         loop {
-            let session = lock(&self.session).clone();
+            let session = lock(&self.joined).session.clone();
             let why = match act(&session, gone) {
                 Ok(()) => return Ok(()),
                 Err(Undone::Failed) => return Err(io::Error::from_raw_os_error(libc::EIO)),
-                Err(Undone::LetGo) => return Err(io::ErrorKind::Interrupted.into()),
+                Err(Undone::LetGo) => return leaves(),
                 Err(Undone::Gone(why)) => why,
             };
             tracing::warn!(volume = %self.volume, why, "the storage server is gone from a disk of a machine on two servers: it is asked again");
-            while let Err(error) = self.again(&session) {
+            while let Err(error) = self.again(&session, gone) {
                 if gone.load(Ordering::Acquire) {
-                    return Err(io::Error::other(error));
+                    return leaves();
                 }
                 tracing::debug!(volume = %self.volume, error = format!("{error:#}"), "the storage server does not serve the disk yet");
-                std::thread::sleep(pause);
+                let until = Instant::now() + pause;
+                while Instant::now() < until && !gone.load(Ordering::Acquire) {
+                    std::thread::sleep(FIRST_PAUSE);
+                }
                 pause = (pause * 2).min(MOST_PAUSE);
             }
         }
     }
 
-    /// Joins the storage server anew, unless another lane already did since `last`.
-    fn again(&self, last: &Arc<Session>) -> anyhow::Result<()> {
-        let mut session = lock(&self.session);
-        if Arc::ptr_eq(&session, last) {
-            let _ = last.link.shutdown(Shutdown::Both);
-            let (stream, lease) = (self.way)()?;
-            let next = Session::open(stream, lease, self.lanes)?;
-            anyhow::ensure!(
-                next.lanes.len() == usize::from(self.lanes) && next.size >= self.size,
-                "the disk came back with {} lanes and {} bytes",
-                next.lanes.len(),
-                next.size
-            );
-            *session = Arc::new(next);
+    /// Joins the storage server anew, unless another lane already did since `last`. That can take long, and goes on by
+    /// itself for whoever asks next when the queue of this one is let go meanwhile.
+    fn again(&self, last: &Arc<Session>, gone: &AtomicBool) -> anyhow::Result<()> {
+        let mut joined = lock(&self.joined);
+        if !Arc::ptr_eq(&joined.session, last) {
+            return Ok(());
         }
+        let _ = last.link.shutdown(Shutdown::Both);
+        let next = match joined.next.take() {
+            Some(next) => next,
+            None => {
+                let (way, lanes) = (self.way.clone(), self.lanes);
+                std::thread::Builder::new()
+                    .name("portage-disk".into())
+                    .spawn(move || {
+                        let (stream, lease) = way()?;
+                        Session::open(stream, lease, lanes)
+                    })?
+            }
+        };
+        while !next.is_finished() {
+            if gone.load(Ordering::Acquire) {
+                joined.next = Some(next);
+                anyhow::bail!("its queue is let go");
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let next = next.join();
+        let next = next.map_err(|_| anyhow::anyhow!("the thread that joins it panicked"))??;
+        anyhow::ensure!(
+            next.lanes.len() == usize::from(self.lanes) && next.size >= self.size,
+            "the disk came back with {} lanes and {} bytes",
+            next.lanes.len(),
+            next.size
+        );
+        joined.session = Arc::new(next);
         Ok(())
     }
 }
@@ -237,7 +281,15 @@ impl Store for OnLane {
     }
 
     fn let_go(&self, gone: bool) {
-        self.served.gone[self.lane].store(gone, Ordering::Release);
+        let queue = &self.served.queues[self.lane];
+        if !gone {
+            queue.left.store(false, Ordering::Release);
+        }
+        queue.gone.store(gone, Ordering::Release);
+    }
+
+    fn left_one(&self) -> bool {
+        self.served.queues[self.lane].left.load(Ordering::Acquire)
     }
 }
 
@@ -392,16 +444,17 @@ impl Session {
         Ok(())
     }
 
-    /// Waits until the storage server has answered what was asked on the lane, is gone, or the lane is let go: then
-    /// this link is cut, so that nothing is answered or done late.
+    /// Waits until the storage server has answered what was asked on the lane, is gone, or does not answer soon although
+    /// the lane is let go: then this link is cut, so that nothing is answered or done late.
     fn wait(&self, lane: &Lane, index: usize, gone: &AtomicBool) -> Result<(), Undone> {
+        let asked = Instant::now();
         loop {
             let answered: Result<u16, _> =
                 self.memory.load(place(index, USED + 2), Ordering::Acquire);
             if answered.is_ok_and(|answered| answered == lane.asked) {
                 return Ok(());
             }
-            if gone.load(Ordering::Acquire) {
+            if gone.load(Ordering::Acquire) && asked.elapsed() >= HOLDS {
                 let _ = self.link.shutdown(Shutdown::Both);
                 return Err(Undone::LetGo);
             }
@@ -434,8 +487,12 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use virtax_storage::vhost;
+    use virtio_queue::{Queue, QueueT};
 
     use super::*;
+    use crate::vm::interrupts::{Msix, Routes};
+    use crate::vm::virtio::block::Block;
+    use crate::vm::virtio::{Activated, Activation, Active, Backend, Interrupt, Position};
 
     const SIZE: usize = 8 << 20;
 
@@ -444,8 +501,10 @@ mod tests {
         bytes: Mutex<Vec<u8>>,
         flushed: AtomicUsize,
         links: Mutex<Vec<UnixStream>>,
-        /// Whether what is asked waits, as when the storage server has no room.
+        /// Whether what is asked waits.
         holds: AtomicBool,
+        /// Whether the worker's disk is full, so that the storage server holds back what is to be written.
+        full: AtomicBool,
     }
 
     impl vhost::Block for Kept {
@@ -486,12 +545,16 @@ mod tests {
         }
     }
 
-    struct Plenty;
+    struct Left(Arc<Kept>);
 
-    impl vhost::Room for Plenty {
+    impl vhost::Room for Left {
         fn free(&self) -> io::Result<vhost::Free> {
-            let (free, total) = (1 << 40, 1 << 40);
-            Ok(vhost::Free { free, total })
+            let total = 1 << 40;
+            let full = self.0.full.load(Ordering::SeqCst);
+            Ok(vhost::Free {
+                free: if full { 1 << 30 } else { total },
+                total,
+            })
         }
     }
 
@@ -502,6 +565,7 @@ mod tests {
             flushed: AtomicUsize::new(0),
             links: Mutex::default(),
             holds: AtomicBool::new(false),
+            full: AtomicBool::new(false),
         });
         let serves = kept.clone();
         let served = Served::over(VolumeName::from("root"), 3, move || {
@@ -509,9 +573,10 @@ mod tests {
             lock(&serves.links).push(theirs.try_clone()?);
             let disk = serves.clone();
             std::thread::spawn(move || {
+                let left = Arc::new(Left(disk.clone()));
                 let around = vhost::Around {
                     channel: &vhost::Channel::default(),
-                    watcher: &vhost::Watcher::start(Arc::new(Plenty), vhost::BUDGET).unwrap(),
+                    watcher: &vhost::Watcher::start(left, vhost::BUDGET).unwrap(),
                     volume: "root",
                     mapped: &Arc::default(),
                 };
@@ -592,12 +657,104 @@ mod tests {
             assert!(!waits.is_finished());
             store.let_go(true);
             let refused = waits.join().unwrap().unwrap_err();
-            assert_eq!(refused.kind(), io::ErrorKind::Interrupted);
+            assert!(refused.kind() == io::ErrorKind::Interrupted && store.left_one());
             kept.holds.store(false, Ordering::SeqCst);
             store.let_go(false);
+            assert!(!store.left_one());
         });
         lock(&kept.bytes).fill(0);
         works(&*stores[0], 0, 30);
+        assert_eq!(lock(&kept.links).len(), 2);
+    }
+
+    #[test]
+    #[ignore = "needs /dev/kvm"]
+    fn a_write_that_is_held_back_keeps_nobody_from_stopping_the_disk_and_is_done_once_it_goes_on() {
+        const PARTS: [(u64, u32, u16, u16); 3] =
+            [(0x5000, 16, 1, 1), (0x6000, 512, 1, 2), (0x7000, 1, 2, 0)];
+        let [table, available, used] = [0x1000u64, 0x3000, 0x4000];
+        let (kept, stores) = disk();
+        let mut device = Block::over(&BlockName::from("root"), stores, 1).unwrap();
+        let memory = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 1 << 20)]).unwrap();
+        for (at, (part, length, flags, next)) in (0u64..).zip(PARTS) {
+            let row = table + at * 16;
+            memory.write_obj(part, GuestAddress(row)).unwrap();
+            memory.write_obj(length, GuestAddress(row + 8)).unwrap();
+            memory.write_obj(flags, GuestAddress(row + 12)).unwrap();
+            memory.write_obj(next, GuestAddress(row + 14)).unwrap();
+        }
+        memory.write_obj(WRITE, GuestAddress(0x5000)).unwrap();
+        memory.write_obj(8u64, GuestAddress(0x5008)).unwrap();
+        memory
+            .write_slice(&[0x5a; 512], GuestAddress(0x6000))
+            .unwrap();
+        let routes = Routes::new(
+            Arc::new(crate::vm::arch::machine_for_tests()),
+            Default::default(),
+        );
+        let msix = Arc::new(Msix::new(Arc::new(routes.unwrap()), 4, 0).unwrap());
+        let kick = EventFd::new(0).unwrap();
+        let goes = |device: &mut Block, at: Option<Position>, activated| {
+            let mut queue = Queue::new(device.queue_size()).unwrap();
+            queue.set_desc_table_address(Some(table as u32), Some(0));
+            queue.set_avail_ring_address(Some(available as u32), Some(0));
+            queue.set_used_ring_address(Some(used as u32), Some(0));
+            if let Some(at) = at {
+                queue.set_next_avail(at.next_avail);
+                queue.set_next_used(at.next_used);
+            }
+            queue.set_ready(true);
+            let active = Active {
+                queue,
+                kick: kick.try_clone().unwrap(),
+                interrupt: Interrupt::of(msix.clone(), 0),
+            };
+            let activation = Activation {
+                activated,
+                memory: memory.clone(),
+                features: VERSION_1,
+                queues: vec![Some(active)],
+            };
+            device.activate(activation).unwrap();
+        };
+        let answered = || memory.read_obj::<u16>(GuestAddress(used + 2)).unwrap();
+        goes(&mut device, None, Activated::ByDriver);
+        kept.full.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(400));
+        memory.write_obj(1u16, GuestAddress(available + 2)).unwrap();
+        kick.write(1).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+
+        let since = Instant::now();
+        let stopped = device.quiesce().unwrap()[0].unwrap();
+        assert!(
+            since.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            since.elapsed()
+        );
+        assert_eq!(
+            (stopped.next_avail, stopped.next_used, answered()),
+            (0, 0, 0)
+        );
+        assert!(lock(&kept.bytes)[8 * 512..9 * 512] == [0; 512]);
+
+        kept.full.store(false, Ordering::SeqCst);
+        goes(&mut device, Some(stopped), Activated::AfterPause);
+        let since = Instant::now();
+        while answered() == 0 {
+            assert!(
+                since.elapsed() < Duration::from_secs(5),
+                "it is never answered"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let stopped = device.quiesce().unwrap()[0].unwrap();
+        assert_eq!(
+            (stopped.next_avail, stopped.next_used, answered()),
+            (1, 1, 1)
+        );
+        assert_eq!(memory.read_obj::<u8>(GuestAddress(0x7000)).unwrap(), 0);
+        assert!(lock(&kept.bytes)[8 * 512..9 * 512] == [0x5a; 512]);
         assert_eq!(lock(&kept.links).len(), 2);
     }
 
