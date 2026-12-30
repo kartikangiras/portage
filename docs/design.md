@@ -104,6 +104,8 @@ sequenceDiagram
 
 **Why nobody outside can tell.** While the processors are away, the machine's disk writes nothing and its network sends nothing, for both only work at home. What the machine prints is held back, too. So what was done over there has not left the machine when it is given up, and it is done once more at home. The machine's clock goes on, and to its kernel the lost seconds are one instruction that took long.
 
+The file needs as much room as the others may hold of the machine, and beside it the worker's disk still has to have what virtax keeps free there: 20 GiB, or 2 % of it. A machine is not started where that is missing, and says so.
+
 **What has to hold for that:**
 
 - What a lender says of a stay counts as a whole or not at all. If its last words are cut short, all of the stay is given up.

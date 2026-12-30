@@ -96,6 +96,9 @@ pub fn borrows(memory: u64, most: u64, fittings: &mut Fittings) -> anyhow::Resul
     let here = left(&std::fs::read_to_string("/proc/meminfo")?, most, several);
     let here = here.context("this server does not say how much memory it has left")?;
     if let Some(home) = offer.home(memory, most, here)? {
+        if let Some(keep) = &offer.keep {
+            keeper::room(keep, most.min(offer.lent()))?;
+        }
         tracing::info!(
             memory_mib = memory >> 20,
             most_mib = most >> 20,

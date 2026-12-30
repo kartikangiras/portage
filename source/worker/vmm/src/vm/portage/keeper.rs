@@ -160,7 +160,7 @@ pub struct Keeper {
 impl Keeper {
     /// A file in `beside` for a machine of `size` bytes, of which the servers that lend may have `most`.
     pub fn new(beside: &Path, size: u64, most: u64) -> anyhow::Result<Self> {
-        let free = free(beside).with_context(|| format!("cannot keep anything in {beside:?}"))?;
+        let free = left(beside)?.0;
         anyhow::ensure!(
             free >= most,
             "{beside:?} has room for {} MiB, and {} MiB of the machine may lie on other servers",
@@ -376,16 +376,32 @@ fn offset(page: u32) -> u64 {
     u64::from(page) * PAGE as u64
 }
 
-/// How many bytes the file system of `at` has left.
-fn free(at: &Path) -> io::Result<u64> {
-    let there = File::open(at)?;
+/// Refuses a machine of which `most` bytes may lie on other servers, and so in `beside` too, when a worker's disk then
+/// has less left than the worker keeps free of it: the storage server holds back what machines write until it has more.
+pub fn room(beside: &Path, most: u64) -> anyhow::Result<()> {
+    let (free, total) = left(beside)?;
+    let spare = virtax_program::kept_free::kept_free(total);
+    anyhow::ensure!(
+        most.saturating_add(spare) <= free,
+        "other servers may hold {} MiB of the machine, which {beside:?} needs as well, so that one of them can be lost: \
+         it has {} MiB left, and the worker keeps {} MiB of its disk free",
+        most >> 20,
+        free >> 20,
+        spare >> 20
+    );
+    Ok(())
+}
+
+/// How many bytes the file system of `at` has left, and how many in all.
+fn left(at: &Path) -> anyhow::Result<(u64, u64)> {
+    let there = File::open(at).with_context(|| format!("cannot keep anything in {at:?}"))?;
     // SAFETY: a zeroed statvfs is valid, and the call writes no more than one.
     let mut left: libc::statvfs = unsafe { std::mem::zeroed() };
     // SAFETY: the descriptor is open and the structure outlives the call.
     if unsafe { libc::fstatvfs(there.as_raw_fd(), &raw mut left) } != 0 {
-        return Err(io::Error::last_os_error());
+        return Err(io::Error::last_os_error().into());
     }
-    Ok(left.f_bavail * left.f_frsize)
+    Ok((left.f_bavail * left.f_frsize, left.f_blocks * left.f_frsize))
 }
 
 #[cfg(test)]
@@ -459,6 +475,10 @@ mod tests {
         let beside = tempfile::tempdir().unwrap();
         let refused = Keeper::new(beside.path(), 1 << 20, u64::MAX).err().unwrap();
         assert!(refused.to_string().contains("has room for"), "{refused}");
+        let (free, _) = left(beside.path()).unwrap();
+        // It is there, but the worker keeps some of it free.
+        let refused = room(beside.path(), free.saturating_sub(1 << 30)).unwrap_err();
+        assert!(refused.to_string().contains("keeps"), "{refused}");
         assert!(Keeper::new(Path::new("/proc/self"), 1 << 20, 0).is_err());
         let path = beside.path().join("read-only");
         std::fs::write(&path, vec![0; 1 << 20]).unwrap();
