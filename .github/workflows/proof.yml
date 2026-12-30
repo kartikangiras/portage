@@ -85,6 +85,8 @@ jobs:
         run: .github/say.sh "One that loses two of its three servers, 100 times" sudo tests/lose.py --servers 3 --times 100
       - name: One without a copy of what the others have, which has to end with the first server that it loses
         run: .github/say.sh "Without the copy" sudo tests/lose.py --no-copy
+      - name: One that is stopped by force, of which nothing may stay behind
+        run: .github/say.sh "Stopped by force, 40 times" sudo tests/stop.py --times 40
       - name: What was written down
         if: failure()
         run: sudo sh -c 'tail -n 40 tests/.built/last-run/*.txt'
@@ -110,14 +112,21 @@ jobs:
           lscpu | grep -E '^(Model name|CPU\(s\)|Virtualization)'; uname -r; free -h | head -2; ls -l /dev/kvm
           cat /sys/devices/system/clocksource/clocksource0/current_clocksource
           command -v gdb > /dev/null || { sudo apt-get update -q; sudo apt-get install -qy gdb; } > /dev/null
-      - name: What a processor does here that had halted
-        continue-on-error: true
-        env:
-          TELL: 1
+      - name: Whether it can run virtual machines
+        id: server
         run: |
+          sudo python3 tests/servers.py | tee -a "$GITHUB_OUTPUT"
           if [ -d /sys/module/kvm_intel ]; then echo Y | sudo tee /sys/module/kvm_intel/parameters/dump_invalid_vmcs; fi
-          .github/say.sh "A processor that had halted" sudo tests/.built/unit-tests --ignored --nocapture --test-threads 1 portage::
+      - name: It cannot
+        if: steps.server.outputs.runs_machines == 'no'
+        run: |
+          echo "::notice title=250 lost servers, part ${{ matrix.part }} of 20::Left out: this server of GitHub's makes virtual machines, and refuses to run any ($(lscpu | sed -n 's/^Model name: *//p'))."
+      - name: A processor of a machine goes on with what it is given
+        if: steps.server.outputs.runs_machines == 'yes'
+        run: |
+          .github/say.sh "A processor goes on with what it is given" sudo tests/.built/unit-tests --ignored --nocapture --test-threads 1 portage::
       - name: Lose a server, again and again
+        if: steps.server.outputs.runs_machines == 'yes'
         run: .github/say.sh "250 lost servers, part ${{ matrix.part }} of 20" sudo tests/lose.py --times 250 --seed ${{ matrix.part }}
       - name: What became of each
         if: always()
