@@ -109,7 +109,7 @@ class Machine:
 
     `memory` is what each server has for it, `home` what its own holds of it at most, `most` how large it may grow. `part`
     tells several of them on one host from each other, each on its share of the host's processors: it is (which, of how
-    many)."""
+    many). Where there are fewer processors than servers, some of these share one."""
 
     def __init__(self, size, memory, home, lent, cpus=2, part=(0, 1), most=None):
         which, parts = part
@@ -122,7 +122,7 @@ class Machine:
         mine = os.cpu_count() // parts
         each = max(1, mine // max(2, len(lent) + 1))
         for number in range(max(2, len(lent) + 1)):
-            first = which * mine + number * each
+            first = which * mine + number * each % mine
             name = f"portage-{which}-{number + 1}"
             self.servers.append(Server(name, f"{first}-{first + each - 1}", memory, self.logs))
         home_server = self.servers[0]
