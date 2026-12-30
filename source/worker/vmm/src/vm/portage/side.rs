@@ -6,7 +6,7 @@
 //! where they left the home, as if they had never been away. Nobody else saw them there, for the machine's devices stood
 //! still until they came back.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -40,8 +40,14 @@ const STUCK: f64 = 0.005;
 const FILLS: usize = 128;
 /// So many pages in a row were brought for somebody who goes through memory: it is not worth keeping them.
 const THROUGH: u32 = 16;
+/// How long it takes to bring one page of many before any were timed, in seconds; and how many are brought at once for
+/// somebody that works on a stretch of memory in any order.
+const EACH: f64 = 8e-6;
+const SOME: u32 = 16;
 /// How long pages that were needed wait for others, to be seen to together.
 const GATHERS: Duration = Duration::from_millis(10);
+/// How many pages wait at most for a server that had better have them and has no room.
+const WAIT: usize = 64 << 10;
 /// Guests go back while the processors run once there are so many times as many as are kept.
 const MANY: f64 = 1.25;
 /// Of a page's server and the home's disk the slower one is asked too, after so many asks for each time that it is slower.
@@ -136,8 +142,9 @@ pub struct Counts {
     pub lost: AtomicU64,
     pub back: AtomicU64,
     pub filled: AtomicU64,
-    /// How many pages came home for good.
+    /// How many pages came home for good, and how many went to a server that lends because it needed them again and again.
     pub home: AtomicU64,
+    pub settled: AtomicU64,
     /// How many came from the disk, though the server that has them is there.
     pub read: AtomicU64,
     /// How long the processors were here, all their stays that are over.
@@ -336,10 +343,12 @@ impl From<std::io::Error> for Trouble {
 }
 
 /// What the machine's processors needed at its home just now of other places', not for the first time, and how long ago
-/// before; and whether there is more of these here than is kept.
+/// before; what each server that lends had better have of the home's, for it asked for it again and again; and whether there
+/// is more of other places' here than is kept.
 #[derive(Default)]
 pub struct Needed {
     pages: Vec<(Place, Run, Duration)>,
+    wished: Vec<(Place, Vec<u32>)>,
     many: bool,
 }
 
@@ -582,9 +591,10 @@ impl Side {
                 let began = now();
                 let goes = may_go && !new && from != DISK && {
                     let processors = self.processors.vcpus().len();
+                    let each = self.each();
                     let mut hunger = lock(&self.hunger);
                     hunger.asks(fault.thread, from, much);
-                    hunger.go(began, self.me, from, processors, cost)
+                    hunger.go(began, self.me, from, processors, cost, each)
                         || self.pages.full() == Some(from)
                 };
                 if goes {
@@ -598,6 +608,19 @@ impl Side {
             }
         }
         Ok(())
+    }
+
+    /// How long it takes to bring a page: one of as many as are brought at once, and one of some.
+    fn each(&self) -> [f64; 2] {
+        let took = lock(&self.took);
+        [(MOST, EACH), (SOME, 4.0 * EACH)].map(|(pages, each)| {
+            let took = took[size(Run::new(0, pages, 1))].server;
+            if took > 0.0 {
+                took / f64::from(pages)
+            } else {
+                each
+            }
+        })
     }
 
     /// Has the processors take what is too much here back to where it belongs. Devices bring what they write into
@@ -763,13 +786,27 @@ impl Side {
                 return Ok(());
             }
         };
-        while let Some(Needed { mut pages, many }) = self.needed() {
+        // What servers that lend had better have, and have no room for.
+        let mut waits: HashMap<Place, Vec<u32>> = HashMap::new();
+        while let Some(needed) = self.needed() {
+            let Needed {
+                mut pages,
+                wished,
+                many,
+            } = needed;
+            for (place, pages) in wished {
+                for some in pages.chunks(AT_ONCE) {
+                    if let Err(trouble) = self.settles(place, some, &mut waits) {
+                        self.bear(trouble)?;
+                    }
+                }
+            }
             pages.retain(|(.., ago)| hand.better(*ago));
             pages.sort_unstable_by_key(|(of, ..)| *of);
             for its in pages.chunk_by(|one, next| one.0 == next.0) {
                 let pages = its.iter().flat_map(|(_, run, _)| run.pages());
                 for some in pages.collect::<Vec<_>>().chunks(AT_ONCE) {
-                    if let Err(trouble) = self.exchange(its[0].0, some, &mut hand) {
+                    if let Err(trouble) = self.exchange(its[0].0, some, &mut hand, &mut waits) {
                         self.bear(trouble)?;
                     }
                 }
@@ -788,8 +825,13 @@ impl Side {
     /// Waits for pages that were needed, some at once if they come soon after each other, or for too many that are here;
     /// none once the machine ended.
     fn needed(&self) -> Option<Needed> {
-        let few = |needed: &mut Needed| needed.pages.len() < AT_ONCE && !self.ended();
-        let none = |needed: &mut Needed| needed.pages.is_empty() && !needed.many && !self.ended();
+        let few = |needed: &mut Needed| {
+            needed.pages.len() < AT_ONCE && needed.wished.is_empty() && !self.ended()
+        };
+        let none = |needed: &mut Needed| {
+            let nothing = needed.pages.is_empty() && needed.wished.is_empty() && !needed.many;
+            nothing && !self.ended()
+        };
         let needed = self.needs.wait_while(lock(&self.needed), none);
         let needed = needed.unwrap_or_else(PoisonError::into_inner);
         let needed = self.needs.wait_timeout_while(needed, GATHERS, few);
@@ -809,10 +851,24 @@ impl Side {
         (here && (line.is_some() || place == DISK)).then_some(line)
     }
 
-    /// Has `pages`, `place`'s that are here, be the home's own, and gives `place` as many that nothing used for long.
-    fn exchange(&self, place: Place, pages: &[u32], hand: &mut Hand) -> Result<(), Trouble> {
-        let wants = pages.len().saturating_sub(self.pages.spare());
-        let mut unused = hand.finds(&self.pages, wants)?;
+    /// Has `pages`, `place`'s that are here, be the home's own, and gives `place` as many for them where the home has no room
+    /// left: those that it `waits` for, and else some that nothing used for long.
+    fn exchange(
+        &self,
+        place: Place,
+        pages: &[u32],
+        hand: &mut Hand,
+        waits: &mut HashMap<Place, Vec<u32>>,
+    ) -> Result<(), Trouble> {
+        let wants = pages.len().saturating_sub(self.pages.spare(HOME));
+        let mut goes = Vec::new();
+        while goes.len() < wants
+            && let Some(some) = waits.get_mut(&place).filter(|some| !some.is_empty())
+        {
+            let next = some.len().saturating_sub(wants - goes.len());
+            goes.extend(self.pages.wished(&some.split_off(next)));
+        }
+        goes.extend(hand.finds(&self.pages, wants - goes.len())?);
         if let Some(keeper) = &self.keeper {
             keeper.catches_up();
         }
@@ -821,22 +877,11 @@ impl Side {
             return Ok(());
         };
         let mut comes = self.pages.guests(place, pages);
-        unused.truncate(comes.len().saturating_sub(self.pages.spare()));
-        if !unused.is_empty() {
-            let piece = self.pages.shut(&unused)?;
-            // Nobody makes one of them anew who looked before that.
-            drop(lock(&self.serving));
-            if let Some(line) = &line {
-                let given = line.asks(None, |with| link::give_away(with, &piece, false));
-                given.inspect_err(|_| self.pages.stay(&piece.pages))?;
-            }
-            let goes = piece.pages.clone();
-            if let Some(keeper) = &self.keeper {
-                keeper.keep(vec![piece]);
-            }
-            self.pages.go(place, &goes);
-        }
-        comes.truncate(self.pages.spare());
+        goes.truncate(comes.len().saturating_sub(self.pages.spare(HOME)));
+        goes.sort_unstable();
+        goes.dedup();
+        self.goes_for_good(place, line.as_ref(), &goes)?;
+        comes.truncate(self.pages.spare(HOME));
         if comes.is_empty() {
             return Ok(());
         }
@@ -845,6 +890,57 @@ impl Side {
             line.asks(None, |with| link::take_back(with, &comes))?;
         }
         count(&self.counts.home, comes.len() as u64);
+        Ok(())
+    }
+
+    /// Has `pages`, the home's own that the server `place` asked for again and again, be that server's. Those that it has no
+    /// room for `wait` until something of its own comes here for them.
+    fn settles(
+        &self,
+        place: Place,
+        pages: &[u32],
+        waits: &mut HashMap<Place, Vec<u32>>,
+    ) -> Result<(), Trouble> {
+        if let Some(keeper) = &self.keeper {
+            keeper.catches_up();
+        }
+        let _crossing = lock(&self.crossing);
+        let Some(line) = self.may_move(place) else {
+            return Ok(());
+        };
+        let (goes, wait) = pages.split_at(pages.len().min(self.pages.spare(place)));
+        self.goes_for_good(place, line.as_ref(), goes)?;
+        count(&self.counts.settled, goes.len() as u64);
+        let waits = waits.entry(place).or_default();
+        waits.extend(wait);
+        let over = waits.len().saturating_sub(WAIT);
+        waits.drain(..over);
+        Ok(())
+    }
+
+    /// Has `pages`, of the home's own and nowhere else, be the server `place`'s and be there alone, whose line is `line`
+    /// unless it is the disk. The crossing's lock is held.
+    fn goes_for_good(
+        &self,
+        place: Place,
+        line: Option<&Arc<Line>>,
+        pages: &[u32],
+    ) -> Result<(), Trouble> {
+        if pages.is_empty() {
+            return Ok(());
+        }
+        let piece = self.pages.shut(pages)?;
+        // Nobody makes one of them anew who looked before that.
+        drop(lock(&self.serving));
+        if let Some(line) = line {
+            let given = line.asks(None, |with| link::give_away(with, &piece, false));
+            given.inspect_err(|_| self.pages.stay(&piece.pages))?;
+        }
+        let goes = piece.pages.clone();
+        if let Some(keeper) = &self.keeper {
+            keeper.keep(vec![piece]);
+        }
+        self.pages.go(place, &goes);
         Ok(())
     }
 
@@ -984,6 +1080,10 @@ impl Side {
                         .map_err(|error| line.lost(error))?;
                     link::answer(&line.link.give, &contents).map_err(|error| line.lost(error))?;
                     count(&self.counts.given, u64::from(run.count()));
+                    let through = run.step == 1 && run.length() >= THROUGH;
+                    if self.me == HOME && !through {
+                        self.pages.asked_there(run);
+                    }
                 }
                 Asked::Took { run } => {
                     self.pages
@@ -1457,6 +1557,13 @@ impl Side {
         ));
         // Much of a third server's may have come through here while they were away, and that one was not asked since.
         self.is_full();
+        if self.me == HOME && self.pages.exchanges() {
+            let wished = self.pages.wished(&heard.dropped);
+            if !wished.is_empty() {
+                lock(&self.needed).wished.push((line.with, wished));
+                self.needs.notify_one();
+            }
+        }
         Ok(())
     }
 

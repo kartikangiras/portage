@@ -593,7 +593,7 @@ fn say(
     let lent = lent.collect::<Vec<_>>().join(",");
     let away: u32 = pages.lent.iter().map(|(_, held)| held).sum();
     let line = format!(
-        "{{\"s\":{:.1},\"at\":\"{}\",\"server\":{place},\"of_the_time_home\":{here:.2},\"crossings\":{crossings},\"home_mib\":{},\"away_mib\":{},\"disk_mib\":{},\"machine_mib\":{},\"most_mib\":{},\"lent\":[{lent}],\"pages_on_both\":{},\"sealed\":{},\"brought\":{},\"given\":{},\"sent_kib\":{},\"called\":{},\"touched\":{},\"crossing_ms\":{:.2},\"kept_mib\":{},\"lost\":{lost},\"back\":{back},\"filled_mib\":{},\"came_home\":{},\"from_disk\":{}",
+        "{{\"s\":{:.1},\"at\":\"{}\",\"server\":{place},\"of_the_time_home\":{here:.2},\"crossings\":{crossings},\"home_mib\":{},\"away_mib\":{},\"disk_mib\":{},\"machine_mib\":{},\"most_mib\":{},\"lent\":[{lent}],\"pages_on_both\":{},\"sealed\":{},\"brought\":{},\"given\":{},\"sent_kib\":{},\"called\":{},\"touched\":{},\"crossing_ms\":{:.2},\"kept_mib\":{},\"lost\":{lost},\"back\":{back},\"filled_mib\":{},\"came_home\":{},\"settled\":{},\"from_disk\":{}",
         at - began,
         if place == HOME { "home" } else { "away" },
         mib(pages.home),
@@ -614,6 +614,7 @@ fn say(
             .map_or(0, |keeper| keeper.written() >> 8),
         count(&counts.filled) >> 8,
         count(&counts.home),
+        count(&counts.settled),
         count(&counts.read),
     );
     if let Some((path, parts)) = into

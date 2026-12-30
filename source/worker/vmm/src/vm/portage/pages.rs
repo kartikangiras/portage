@@ -66,6 +66,12 @@ const BROKE_MOST: u8 = 5;
 const SEALS: usize = 256;
 const SEALED_PART: u32 = 32;
 const SEALED_MOST_PAGES: u32 = 64 << 10;
+/// How many chunks are looked at to see how much lies ahead of who works through memory.
+const AHEAD: usize = 64;
+/// How much of its room a server keeps, as long as another one has more, for pages that it comes to use and others have:
+/// one page in so many, up to a gibibyte. Without that each would cost one of its own that had better stay.
+const SPARE_PART: u32 = 32;
+const SPARE_MOST: u32 = 256 << 10;
 /// What this vmm takes by itself, with what waits to be written to the disk, and what is noted of each page of the machine,
 /// in bytes: here, and by the kernel in its tables for the two places that have it, for KVM and for the file that it lies in.
 const OWN: u64 = 128 << 20;
@@ -217,6 +223,17 @@ impl Stream {
     }
 }
 
+/// What works through memory of another place's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Works {
+    /// By what it is known.
+    pub what: u32,
+    /// How many pages of that place's lie ahead of it, or around it, before those of others begin to be more.
+    pub ahead: u32,
+    /// Whether it goes from one to the next.
+    pub in_a_row: bool,
+}
+
 /// What the memory here does about a page something here waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
@@ -229,12 +246,12 @@ pub enum Choice {
     /// Its chunk belonged to nobody: this server's from now on.
     Take,
     /// It is another place's: it is brought here, and the rest of `run` with it, or the processors go there. `new` when
-    /// its chunk belonged to nobody and becomes that place's; `much` when something works through the chunk, and what.
+    /// its chunk belonged to nobody and becomes that place's; `much` when something works through the chunk.
     Bring {
         from: Place,
         run: Run,
         new: bool,
-        much: Option<u32>,
+        much: Option<Works>,
     },
 }
 
@@ -411,7 +428,8 @@ struct Table {
     /// How long each page was last kept, as KEPT doubled so many times, and the crossing at which it went back.
     kept: Vec<u8>,
     went: Vec<u32>,
-    /// When a processor last needed each page of another place's here, in milliseconds.
+    /// When a processor last needed each page of another place's here, in milliseconds; and of the home's own when a server
+    /// that lends last asked for it, with AGAIN if that was not for the first time.
     needed: Vec<u32>,
     seen: Vec<Seen>,
     /// Since the processors came here: who goes through memory, and the page that each thread last asked for.
@@ -603,22 +621,39 @@ impl Table {
             || self.shares.iter().any(|share| share.has(page))
     }
 
-    fn fits(&self, place: Place) -> bool {
-        self.held[usize::from(place)] + PER_CHUNK <= self.room[usize::from(place)]
+    /// Whether `place` has room for one more chunk; `well` when it still has some after that for what it comes to use of
+    /// other places'.
+    fn fits(&self, place: Place, well: bool) -> bool {
+        let room = self.room[usize::from(place)];
+        let spare = if well {
+            (room / SPARE_PART).min(SPARE_MOST)
+        } else {
+            0
+        };
+        self.held[usize::from(place)] + PER_CHUNK + spare <= room
     }
 
-    /// Who takes the next chunk when this server, the home, has no room for it: the lending server with the most room
-    /// left, or else the disk; and not `but`.
-    fn next(&self, but: Place) -> Option<Place> {
+    /// Who takes the chunk of `page`, which is nobody's, as this server, the home, sees it: itself, or else a lending server,
+    /// as long as they have well enough room; then as long as they have any; and else the disk. Not `but`. Of the lending
+    /// servers it is the one that has what lies beside the chunk, for what is used together shall lie together, and else the
+    /// one with the most room left.
+    fn takes(&self, page: u32, but: Place) -> Option<Place> {
         let left = |place: Place| self.room[usize::from(place)] - self.held[usize::from(place)];
+        let first = page / PER_CHUNK * PER_CHUNK;
+        let beside = [first.checked_sub(1), first.checked_add(PER_CHUNK)];
+        let beside = beside.map(|page| self.owner.get(page? as usize).copied());
         let others = self.shares.iter().map(|share| share.with);
         let others = others.filter(|with| *with != but);
-        let lends = others
-            .clone()
-            .filter(|with| *with != DISK && self.fits(*with));
-        lends
-            .max_by_key(|with| left(*with))
-            .or_else(|| others.into_iter().find(|with| *with == DISK))
+        let fits = |well: bool| {
+            let lends = others.clone();
+            let lends = lends.filter(|with| *with != DISK && self.fits(*with, well));
+            match self.fits(self.me, well) {
+                true => Some(self.me),
+                false => lends.max_by_key(|with| (beside.contains(&Some(*with)), left(*with))),
+            }
+        };
+        let disk = || others.clone().find(|with| *with == DISK);
+        fits(true).or_else(|| fits(false)).or_else(disk)
     }
 
     /// The chunk of `page`, nobody's until now, is `place`'s; the places that `know` are not told. False when it is
@@ -690,6 +725,26 @@ impl Table {
                 .map(|list| list.iter().filter(|both| third(at, both)).count())
         });
         passed.collect()
+    }
+
+    /// How many pages of the place `of` there are from `chunk` on, that one's among them, in the direction `by`, or else in
+    /// both; as far as at least half of each chunk is that place's, and no further than AHEAD.
+    fn ahead(&self, of: Place, chunk: usize, by: isize, in_a_row: bool) -> u32 {
+        let has = |chunk: usize| {
+            let first = chunk * PER_CHUNK as usize;
+            let end = (first + PER_CHUNK as usize).min(self.owner.len());
+            let pages = self.owner.get(first..end).unwrap_or_default();
+            pages.iter().filter(|whose| **whose == of).count() as u32
+        };
+        let goes_on = |by: isize| {
+            let chunks = (1..AHEAD as isize).map(|far| chunk.checked_add_signed(far * by));
+            let pages = chunks.map(|chunk| chunk.map_or(0, has));
+            pages
+                .take_while(|pages| *pages * 2 >= PER_CHUNK)
+                .sum::<u32>()
+        };
+        let back = if in_a_row { 0 } else { goes_on(-by) };
+        has(chunk) + goes_on(by) + back
     }
 
     /// Who asks for `page`, by its place in `streams`: one that goes on with it, or else a new one, in place of the one that
@@ -964,11 +1019,11 @@ impl Pages {
         }
         let new = owner == NOBODY;
         let from = match new {
-            true if table.fits(self.me) => return Choice::Take,
+            true if self.me != HOME && table.fits(self.me, false) => return Choice::Take,
             _ if self.me != HOME => HOME,
-            true => match table.next(NOBODY) {
-                Some(place) => place,
-                None => return Choice::Take,
+            true => match table.takes(page, NOBODY) {
+                Some(place) if place != self.me => place,
+                _ => return Choice::Take,
             },
             false => owner,
         };
@@ -1021,8 +1076,13 @@ impl Pages {
         // One that needs a page here and there does not go through what another one went through. And where most of what is
         // around it lies here, it is quicker to bring the rest than to go.
         let works = seen.often || (seen.through && goes_on);
+        let in_a_row = !seen.often;
         let much = works && from != DISK && theirs * 2 >= end - first;
-        let much = much.then_some(table.streams[at].first);
+        let much = much.then(|| Works {
+            what: table.streams[at].first,
+            ahead: table.ahead(from, chunk, if step < 0 { -1 } else { 1 }, in_a_row),
+            in_a_row,
+        });
         Choice::Bring {
             from,
             run,
@@ -1101,10 +1161,7 @@ impl Pages {
         if table.owner.get(page as usize) != Some(&NOBODY) {
             return None;
         }
-        match table.fits(self.me) {
-            true => Some(self.me),
-            false => Some(table.next(by).unwrap_or(self.me)),
-        }
+        Some(table.takes(page, by).unwrap_or(self.me))
     }
 
     /// The chunk of `page`, nobody's until now, is `place`'s, and `by` had asked for it.
@@ -1911,6 +1968,8 @@ mod tests {
         /// How many pages came home for good, and how many went back while the processors were at home.
         exchanged: usize,
         returned: usize,
+        /// How many pages became a lending server's because it had asked for them again and again.
+        settled: usize,
         /// How often the disk had pages of a server's that was there.
         read: usize,
         random: u64,
@@ -1945,6 +2004,7 @@ mod tests {
                 coming: VecDeque::new(),
                 exchanged: 0,
                 returned: 0,
+                settled: 0,
                 read: 0,
                 random: seed | 1,
                 rooms,
@@ -2054,6 +2114,23 @@ mod tests {
             self.went_for[from] = page;
             (self.at, self.did) = (to, 0);
             self.crossings += 1;
+            if to == 0 {
+                self.settles(from, &changes.dropped);
+            }
+        }
+
+        /// What the server that the processors came from has no longer, and asked for again and again, is its own.
+        fn settles(&mut self, server: usize, dropped: &[u32]) {
+            let home = &self.pages[0];
+            let mut wished = home.wished(dropped);
+            wished.truncate(home.spare(place(server)));
+            let gone = home.shut(&wished).unwrap();
+            self.pages[server]
+                .filled(HOME, &gone.pages, &gone.contents, false)
+                .unwrap();
+            self.keeps(&gone.pages);
+            self.pages[0].go(place(server), &gone.pages);
+            self.settled += gone.pages.len();
         }
 
         /// What is here of the disk's memory goes back to it, as far as it is too much.
@@ -2156,7 +2233,7 @@ mod tests {
             };
             let some = here.len().min(1 + any as usize % 60);
             let mut comes = home.guests(of, &here[..some]);
-            let wants = comes.len().saturating_sub(home.spare());
+            let wants = comes.len().saturating_sub(home.spare(HOME));
             let from = own.len().saturating_sub(wants);
             let gone = home.shut(&own[any as usize % (from + 1)..][..wants.min(own.len())]);
             let gone = gone.unwrap();
@@ -2169,7 +2246,7 @@ mod tests {
             self.keeps(&gone.pages);
             let home = &self.pages[0];
             home.go(of, &gone.pages);
-            comes.truncate(home.spare());
+            comes.truncate(home.spare(HOME));
             home.adopt(of, &comes);
             if of != DISK {
                 self.pages[at].returned(HOME, &comes).unwrap();
@@ -2285,6 +2362,7 @@ mod tests {
                         }
                         let mut contents = Vec::new();
                         self.pages[0].give(me, run, &mut contents).unwrap();
+                        self.pages[0].asked_there(run);
                         self.pages[self.at].asked(HOME, run, new);
                         self.coming.push_back((HOME, run, processor, contents));
                         return false;
@@ -2428,7 +2506,7 @@ mod tests {
 
     #[test]
     fn a_machine_reads_what_it_wrote_wherever_it_runs() {
-        let (mut exchanged, mut returned, mut read) = (0, 0, 0);
+        let (mut exchanged, mut returned, mut settled, mut read) = (0, 0, 0, 0);
         for (seed, rooms) in [
             (1, &[40, 40][..]),
             (2, &[12, 60]),
@@ -2442,6 +2520,7 @@ mod tests {
             assert!(machine.crossings > 1000, "{} crossings", machine.crossings);
             exchanged += machine.exchanged;
             returned += machine.returned;
+            settled += machine.settled;
             read += machine.read;
             // What a page was takes no more room than there were pages at once.
             for pages in &machine.pages {
@@ -2474,8 +2553,8 @@ mod tests {
             }
         }
         assert!(
-            exchanged > 5000 && returned > 5000 && read > 5000,
-            "{exchanged} {returned} {read}"
+            exchanged > 5000 && returned > 5000 && settled > 5000 && read > 5000,
+            "{exchanged} {returned} {settled} {read}"
         );
     }
 
@@ -2687,7 +2766,8 @@ mod tests {
     #[test]
     fn who_goes_through_memory_that_was_nobodys_goes_on_from_chunk_to_chunk() {
         let mut machine = Machine::new(64, &[16, 48], true, 1);
-        let first = 8 * PER_CHUNK;
+        // The home keeps one of its eight chunks free, for the other server has more.
+        let first = 7 * PER_CHUNK;
         (0..first).for_each(|page| machine.reach(page, true));
         let mut asked = Vec::new();
         for page in first..first + 3 * PER_CHUNK {
@@ -2700,6 +2780,50 @@ mod tests {
         assert_eq!(counts[..8], [2, 4, 16, 64, MOST, MOST, MOST, 42]);
         assert_eq!(counts[8..], [MOST; 8]);
         assert_eq!(asked.iter().filter(|(_, new)| *new).count(), 3);
+    }
+
+    #[test]
+    fn a_server_keeps_some_room_for_what_it_comes_to_use_as_long_as_another_has_more() {
+        // Eight chunks at home, four each on two other servers, and the rest on the disk.
+        let machine = Machine::new(64, &[16, 8, 8], true, 1);
+        let mut table = lock(&machine.pages[0].table);
+        let mut takes = |chunks: &mut dyn Iterator<Item = u32>| {
+            let mut took = Vec::new();
+            for page in chunks.map(|chunk| chunk * PER_CHUNK) {
+                let place = table.takes(page, NOBODY).unwrap();
+                table.belongs(page, place, &[]);
+                took.push(place);
+            }
+            took
+        };
+        // What lies side by side goes to one server, from either side.
+        let (one, other) = (LENDS, LENDS + 1);
+        assert_eq!(takes(&mut (0..7)), [HOME; 7]);
+        assert_eq!(takes(&mut (7..9)), [other; 2]);
+        assert_eq!(takes(&mut (20..22).rev()), [one; 2]);
+        assert_eq!(takes(&mut [9, 19].into_iter()), [other, one]);
+        // Nobody has room to spare any more, and then nobody has any.
+        assert_eq!(takes(&mut (10..13)), [HOME, other, one]);
+        assert_eq!(takes(&mut (13..15)), [DISK; 2]);
+        assert_eq!(table.takes(15 * PER_CHUNK, DISK), None);
+    }
+
+    #[test]
+    fn what_lies_ahead_of_who_works_through_memory_is_counted_as_far_as_it_is_that_servers() {
+        let machine = Machine::new(400, &[200, 200], true, 1);
+        let mut table = lock(&machine.pages[0].table);
+        let chunk = |chunk: usize| chunk * PER_CHUNK as usize..(chunk + 1) * PER_CHUNK as usize;
+        table.owner.fill(HOME);
+        (10..14).for_each(|which| table.owner[chunk(which)].fill(LENDS));
+        // Less than half of the next one is that server's.
+        table.owner[chunk(14)][..200].fill(LENDS);
+        assert_eq!(table.ahead(LENDS, 11, 1, true), 3 * PER_CHUNK);
+        assert_eq!(table.ahead(LENDS, 11, -1, true), 2 * PER_CHUNK);
+        assert_eq!(table.ahead(LENDS, 11, 1, false), 4 * PER_CHUNK);
+        assert_eq!(table.ahead(LENDS, 14, 1, true), 200);
+        // It goes to the end of the memory at most, and no further than some way.
+        assert_eq!(table.ahead(HOME, 199, 1, true), PER_CHUNK);
+        assert_eq!(table.ahead(HOME, 100, 1, true), AHEAD as u32 * PER_CHUNK);
     }
 
     #[test]

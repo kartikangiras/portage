@@ -5,6 +5,9 @@
 //! does not matter where the machine touched its memory first. What it uses comes home, page by page, while it runs. What it
 //! needed once stays that place's, and goes back when there are too many of these, while the machine runs, too.
 //!
+//! It is the same the other way round. A page of the home's that a server that lends asks for again, although it had it
+//! before, becomes that server's own as long as it has room, and is brought there no more.
+//!
 //! What nothing used for long is found by going round. Chunk by chunk, this process's own tables of the machine's memory are
 //! emptied, and looked at again later. The memory stays where it is, and the host fills the tables in again as the machine
 //! reaches for it, without telling anybody: what is not in them by then was not used since. Filling in a page takes a
@@ -28,6 +31,8 @@ const REST: Duration = Duration::from_secs(2);
 const PART: u32 = 16;
 /// How many chunks are looked at at most for one exchange: more is done the next time.
 const LOOKS: usize = 32;
+/// What is noted of when a page of the home's was asked for says with this that it had been before.
+const AGAIN: u32 = 1 << 31;
 /// What a page's word in the host's tables says of it: that it is there.
 const THERE: u64 = 1 << 63;
 
@@ -191,23 +196,48 @@ impl Pages {
     /// The pages of `run` are needed here now: how long ago the first of them was, too, if ever.
     pub fn needed(&self, run: Run) -> Option<Duration> {
         let mut table = lock(&self.table);
-        // From one on, for none is never.
-        let now = self.began.elapsed().as_millis() as u32 | 1;
+        let now = self.milliseconds();
         let mut ago = None;
         for page in run.pages() {
             let was = std::mem::replace(&mut table.needed[page as usize], now);
             if page == run.first && was != 0 {
-                ago = Some(Duration::from_millis(now.wrapping_sub(was).into()));
+                let ago_ms = now.wrapping_sub(was) & !AGAIN;
+                ago = Some(Duration::from_millis(ago_ms.into()));
             }
         }
         ago
     }
 
-    /// How many more pages this server has room for as its own.
-    pub fn spare(&self) -> usize {
+    /// How long the machine is here, from one on, for none is never.
+    fn milliseconds(&self) -> u32 {
+        self.began.elapsed().as_millis() as u32 & !AGAIN | 1
+    }
+
+    /// A server that lends asked for the pages of `run`: those of the home's own that it had asked for before are noted.
+    pub fn asked_there(&self, run: Run) {
+        let mut table = lock(&self.table);
+        let now = self.milliseconds();
+        for page in run.pages() {
+            if table.owner.get(page as usize) == Some(&self.me) {
+                let was = &mut table.needed[page as usize];
+                *was = if *was == 0 { now } else { now | AGAIN };
+            }
+        }
+    }
+
+    /// Those of `pages`, which a server that lends has here no longer, that it had better have for good: the home's own
+    /// that nobody else has, and that it had asked for again and again.
+    pub fn wished(&self, pages: &[u32]) -> Vec<u32> {
         let table = lock(&self.table);
-        let me = usize::from(self.me);
-        table.room[me].saturating_sub(table.held[me]) as usize
+        let wished = |page: &u32| table.needed[*page as usize] & AGAIN != 0 && table.alone(*page);
+        pages.iter().copied().filter(wished).collect()
+    }
+
+    /// How many more pages the server `place` has room for as its own.
+    pub fn spare(&self, place: Place) -> usize {
+        let table = lock(&self.table);
+        let place = usize::from(place);
+        table.room[place].saturating_sub(table.held[place]) as usize
     }
 
     /// Has `pages`, which nothing used for long, stay as they are from here on: whoever writes into one waits until
@@ -242,6 +272,7 @@ impl Pages {
             let mut table = lock(&self.table);
             for page in pages {
                 table.gives(*page, to);
+                table.needed[*page as usize] = 0;
             }
         }
         self.forget(pages);
@@ -413,6 +444,7 @@ impl Pages {
                 }
                 table.remove(share, page);
                 table.gives(page, self.me);
+                table.needed[page as usize] = 0;
                 table.stale[page as usize] = false;
             }
         }
@@ -539,6 +571,36 @@ mod tests {
         for page in 0..pages.total {
             assert_eq!(read(at, page), page);
         }
+    }
+
+    #[test]
+    fn what_a_server_that_lends_asks_for_again_is_better_its_own() {
+        let (pages, _guest, _) = home();
+        let _faults = pages.faults().unwrap();
+        let asks = |first, count| pages.asked_there(Run::new(first, count, 1));
+        asks(5, 3);
+        assert!(pages.wished(&[5, 6, 7, 8]).is_empty());
+        asks(6, 4);
+        assert_eq!(pages.wished(&[9, 8, 7, 6, 5]), [7, 6]);
+        // Not as long as it has it anyway.
+        pages
+            .give(LENDS, Run::new(6, 1, 1), &mut Vec::new())
+            .unwrap();
+        assert_eq!(pages.wished(&[6, 7]), [7]);
+        // Once it went there, and once it came back, everything begins anew.
+        pages.go(LENDS, &pages.shut(&[7]).unwrap().pages);
+        asks(7, 2);
+        assert!(pages.wished(&[7]).is_empty());
+        let run = Run::new(7, 1, 1);
+        pages.asked(LENDS, run, false);
+        assert_eq!(pages.needed(run), None);
+        pages.put(LENDS, run, &[7; PAGE], true).unwrap();
+        pages.adopt(LENDS, &[7]);
+        assert_eq!(pages.whose(7), HOME);
+        asks(7, 1);
+        assert!(pages.wished(&[7]).is_empty());
+        asks(7, 1);
+        assert_eq!(pages.wished(&[7]), [7]);
     }
 
     #[test]

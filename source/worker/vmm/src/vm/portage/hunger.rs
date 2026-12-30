@@ -1,7 +1,8 @@
 //! When a machine's processors go to another server.
 //!
 //! What they need of it is brought to them, unless it would take them longer to wait for it than to go. They go at once
-//! when each of them has something at hand that works through memory there: nothing would run here. They go when those that
+//! when each of them has something at hand that works through memory there, for nothing would run here, and there is more of
+//! it than could be brought in the time that they take for the way there and back. They go when those that
 //! need any have waited for as long as going there and back takes, more than they can bear, as one does that works while
 //! the others idle. And they go the later, the more often lately it was in vain: on the other server they waited just as
 //! much, for what is here. Processors that need memory all over the machine wait everywhere, and stay where they wait for
@@ -11,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::pages::{HOME, Place};
+use super::pages::{HOME, Place, Works};
 
 /// How long a page's way to who waits for it is beside the asking, in seconds: until the wait is heard of and after it
 /// ended.
@@ -71,7 +72,7 @@ pub struct Hunger {
     /// lies in memory that something works through, where that is, and what it is that does.
     came: f64,
     asks: u64,
-    asked: HashMap<i32, (Place, u64, u32)>,
+    asked: HashMap<i32, (Place, u64, Works)>,
     /// How long they waited since they came, all of them together, and how long lately, what is longer ago counting for less,
     /// by how much; and how much longer than those can bear that wait at all: the last two as of `counted`.
     all: f64,
@@ -104,8 +105,8 @@ impl Hunger {
     }
 
     /// The processor of `thread` asks for a page of the server `place`; `much` is what works through memory there, if
-    /// something does, by a number of its own.
-    pub fn asks(&mut self, thread: i32, place: Place, much: Option<u32>) {
+    /// something does.
+    pub fn asks(&mut self, thread: i32, place: Place, much: Option<Works>) {
         self.asks += 1;
         if let Some(much) = much {
             self.asked.insert(thread, (place, self.asks, much));
@@ -144,7 +145,7 @@ impl Hunger {
     }
 
     /// Whether the machine's `processors` had better go from the server `here` to `place` at `now`, when a crossing takes
-    /// `cost`.
+    /// `cost`, and to bring a page takes `each`, of many that follow each other and of others.
     pub fn go(
         &mut self,
         now: f64,
@@ -152,6 +153,7 @@ impl Hunger {
         place: Place,
         processors: usize,
         cost: f64,
+        each: [f64; 2],
     ) -> bool {
         let doubt = self.doubt.get(&place).copied().unwrap_or_default();
         let doubt = doubt.map(|doubt| f64::from(doubt).exp2());
@@ -161,10 +163,13 @@ impl Hunger {
         };
         let rested = |why: usize| now - self.came > cost * rests[why];
         let lately = 4 * processors as u64;
-        let there = |(to, at, _): &(Place, u64, u32)| *to == place && at + lately > self.asks;
+        let there = |(to, at, _): &(Place, u64, Works)| *to == place && at + lately > self.asks;
         // One that takes turns on all of them is not at hand for each.
-        let which: HashSet<u32> = self.asked.values().map(|(.., much)| *much).collect();
-        let all = which.len() == processors && self.asked.values().all(there);
+        let works = self.asked.values().map(|(.., works)| (works.what, *works));
+        let which: HashMap<u32, Works> = works.collect();
+        let brought = |works: &Works| f64::from(works.ahead) * each[usize::from(!works.in_a_row)];
+        let longer = which.values().map(brought).sum::<f64>() > 2.0 * cost;
+        let all = which.len() == processors && self.asked.values().all(there) && longer;
         let some = self.over > cost * doubt[SOME];
         let why = match (all && rested(ALL), some && rested(SOME)) {
             (true, _) => Some(ALL),
@@ -223,30 +228,67 @@ mod tests {
     const THERE: Place = 2;
     /// Where they are, unless that is the machine's home.
     const AWAY: Place = 9;
+    /// How long it takes to bring a page.
+    const EACH: [f64; 2] = [1e-5, 4e-5];
+
+    /// What works through a lot of memory, which is known by `what`.
+    fn works(what: u32) -> Option<Works> {
+        ahead(what, 1 << 14)
+    }
+
+    fn ahead(what: u32, ahead: u32) -> Option<Works> {
+        let in_a_row = true;
+        Some(Works {
+            what,
+            ahead,
+            in_a_row,
+        })
+    }
 
     #[test]
     fn processors_that_all_wait_go_and_do_not_leave_one_that_runs() {
         let mut hunger = Hunger::default();
         hunger.come(1.0, COST);
-        hunger.asks(7, THERE, Some(1));
-        assert!(!hunger.go(1.0 + 0.3 * COST, AWAY, THERE, 1, COST));
-        assert!(hunger.go(1.0 + 0.5 * COST, AWAY, THERE, 1, COST));
-        assert!(!hunger.go(1.0 + 0.5 * COST, AWAY, THERE, 2, COST));
+        hunger.asks(7, THERE, works(1));
+        assert!(!hunger.go(1.0 + 0.3 * COST, AWAY, THERE, 1, COST, EACH));
+        assert!(hunger.go(1.0 + 0.5 * COST, AWAY, THERE, 1, COST, EACH));
+        assert!(!hunger.go(1.0 + 0.5 * COST, AWAY, THERE, 2, COST, EACH));
         hunger.asks(8, THERE, None);
-        assert!(!hunger.go(1.0 + 0.5 * COST, AWAY, THERE, 2, COST));
+        assert!(!hunger.go(1.0 + 0.5 * COST, AWAY, THERE, 2, COST, EACH));
         // It is the same one, on the other processor now.
-        hunger.asks(8, THERE, Some(1));
-        assert!(!hunger.go(1.0 + 0.5 * COST, AWAY, THERE, 2, COST));
-        hunger.asks(8, THERE, Some(2));
-        assert!(hunger.go(1.0 + 0.5 * COST, AWAY, THERE, 2, COST));
+        hunger.asks(8, THERE, works(1));
+        assert!(!hunger.go(1.0 + 0.5 * COST, AWAY, THERE, 2, COST, EACH));
+        hunger.asks(8, THERE, works(2));
+        assert!(hunger.go(1.0 + 0.5 * COST, AWAY, THERE, 2, COST, EACH));
         // What each works through lies on a server of its own: going to either helps one of them alone.
-        hunger.asks(8, THERE + 1, Some(2));
-        assert!(!hunger.go(1.0 + 0.5 * COST, AWAY, THERE, 2, COST));
-        hunger.asks(8, THERE, Some(2));
-        assert!(hunger.go(1.0 + 0.5 * COST, AWAY, THERE, 2, COST));
+        hunger.asks(8, THERE + 1, works(2));
+        assert!(!hunger.go(1.0 + 0.5 * COST, AWAY, THERE, 2, COST, EACH));
+        hunger.asks(8, THERE, works(2));
+        assert!(hunger.go(1.0 + 0.5 * COST, AWAY, THERE, 2, COST, EACH));
         // The first found what it needs here.
-        (0..8).for_each(|_| hunger.asks(8, THERE, Some(2)));
-        assert!(!hunger.go(1.0 + 0.5 * COST, AWAY, THERE, 2, COST));
+        (0..8).for_each(|_| hunger.asks(8, THERE, works(2)));
+        assert!(!hunger.go(1.0 + 0.5 * COST, AWAY, THERE, 2, COST, EACH));
+    }
+
+    #[test]
+    fn processors_do_not_go_for_what_is_sooner_brought() {
+        let mut hunger = Hunger::default();
+        hunger.come(1.0, COST);
+        let mut goes = |first, second| {
+            hunger.asks(7, THERE, first);
+            hunger.asks(8, THERE, second);
+            hunger.go(1.0 + COST, AWAY, THERE, 2, COST, EACH)
+        };
+        // The way there and back takes as long as 600 pages.
+        assert!(!goes(ahead(1, 100), ahead(2, 400)));
+        assert!(goes(ahead(1, 100), ahead(2, 600)));
+        // Each of those that are needed in any order takes longer.
+        let any = |works: Option<Works>| {
+            let in_a_row = false;
+            works.map(|works| Works { in_a_row, ..works })
+        };
+        assert!(!goes(any(ahead(1, 50)), any(ahead(2, 50))));
+        assert!(goes(any(ahead(1, 100)), any(ahead(2, 100))));
     }
 
     /// One processor waits for `share` of the time: when the four go, if they do within a second.
@@ -254,9 +296,11 @@ mod tests {
         let began = hunger.came;
         (1..10_000).find_map(|ask| {
             let now = began + f64::from(ask) * 1e-4;
-            hunger.asks(7, THERE, Some(1));
+            hunger.asks(7, THERE, works(1));
             hunger.waited(7, now - share * 1e-4 + BESIDE, now);
-            hunger.go(now, AWAY, THERE, 4, COST).then_some(now - began)
+            hunger
+                .go(now, AWAY, THERE, 4, COST, EACH)
+                .then_some(now - began)
         })
     }
 
@@ -285,7 +329,7 @@ mod tests {
         // Another server has nothing to do with it.
         hunger.come(1.0, COST);
         hunger.waited(7, 1.0, 1.0 + 3.0 * COST);
-        assert!(hunger.go(1.0 + 3.0 * COST, AWAY, THERE + 1, 4, COST));
+        assert!(hunger.go(1.0 + 3.0 * COST, AWAY, THERE + 1, 4, COST, EACH));
         // Once it was worth it, nothing speaks against it any more.
         hunger.went = Some((THERE, SOME));
         hunger.learn(Verdict::WorthIt);
@@ -323,9 +367,9 @@ mod tests {
         }
         // When something works through the memory there for each of them, that has only begun.
         for thread in [7, 8] {
-            hunger.asks(thread, THERE, Some(thread as u32));
+            hunger.asks(thread, THERE, works(thread as u32));
         }
-        assert!(hunger.go(1.0 + 90.0 * COST, AWAY, THERE, 2, COST));
+        assert!(hunger.go(1.0 + 90.0 * COST, AWAY, THERE, 2, COST, EACH));
         verdict(&mut hunger, 90.0, 2, false);
         assert_eq!(hunger.share, 2.0);
         assert!(!hunger.learn(Verdict::Lost(1400)));
@@ -354,7 +398,7 @@ mod tests {
             let here = &mut sides[at];
             here.asks(7, places[1 - at], None);
             here.waited(7, now - shares[at] * 1e-4 + BESIDE, now);
-            let goes = here.go(now, places[at], places[1 - at], 2, COST);
+            let goes = here.go(now, places[at], places[1 - at], 2, COST, EACH);
             if goes || (at == 1 && now - here.came > 20.0 * COST) {
                 let verdict = here.verdict(now, 2, COST, !goes);
                 (at, now) = (1 - at, now + COST);
@@ -374,7 +418,7 @@ mod tests {
             (1..100_000).any(|ask| {
                 let now = 1.0 + f64::from(ask) * 1e-4;
                 (0..4).for_each(|thread| hunger.waited(thread, now - share * 1e-4 + BESIDE, now));
-                hunger.go(now, AWAY, THERE, 4, COST)
+                hunger.go(now, AWAY, THERE, 4, COST, EACH)
             })
         };
         assert!(!goes(0.2) && goes(0.3));
