@@ -31,7 +31,7 @@ Three things about a page can be asked at any time, and have to agree: what the 
 
 ## How a page comes
 
-`Side::serve` hears that a thread waits for a page, and `Pages::choose` says what to do about it. If the page is another server's, the monitor either has the processors go there ([when](#when-the-processors-go)), or it asks for the page and up to 127 more: which ones follows from how that thread went through memory before.
+`Side::serve` hears that a thread waits for a page, and `Pages::choose` says what to do about it. If the page is another server's, the monitor either has the processors go there ([when](#when-the-processors-go)), or it asks for the page and up to 127 more: which ones follows from what was asked for before. The machine's programs take turns on its processors, so the monitor follows up to 16 at once that go through memory from one page to the next, whatever processor each of them is on by now.
 
 Asking and answering are separate. The thread that hears of a missing page writes its question and goes on to the next one. Another thread takes in the answers in the order of the questions, puts each page into memory in one step (`UFFDIO_COPY`), notes it down, and wakes whoever waited. So many pages can be on their way at once. The machine may write into one as soon as it lies in memory, which is before it is noted down. So what is kept as "what both had" is what came over the network, and not what lies in memory by then.
 
@@ -67,15 +67,15 @@ sequenceDiagram
 3. **What changed is found by comparing**, 64 bytes at a time, on up to four threads. Only pages that lie at both places and are not sealed are looked at. Each side keeps at most 8,192 of the other's, however large the machine is, so a crossing does not take longer in a larger one.
 4. **What goes along is one message.** It says which lines changed, which pages are kept here no longer, what the machine asked of its devices, and the state of processors, interrupt controllers and clocks. The other side reads all of it before it applies any.
 
-On the way home, the pages of its own that the lender's processors wrote into go ahead of that message, whole. KVM notes which these are. The home gives them to its disk only once the message is there.
+On the way home, the pages of its own that the lender's processors wrote into go ahead of that message, whole. KVM notes which these are. To note a write anew costs the machine a fault, so KVM is only told to forget those that it wrote into, and not what both servers have, which is compared anyway. The home gives them to its disk only once the message is there.
 
 The processors' state is what virtax carries when it moves a machine, less what both servers know anyway. Each processor's time stamp counter goes on from where it was, plus the time that the crossing took. For that the home compares its clock with each lender's twice a second, and both directions of a crossing use the same comparison, so that an error in it cancels. The machine is not offered the few features by which KVM writes into a machine's memory behind the processors' back, such as stolen time, because nobody would hear of these writes. ([`carried.rs`](../source/worker/vmm/src/vm/portage/carried.rs))
 
 ## When the processors go
 
-Bringing a page takes about 0.3 ms, and going there and back takes as long as some dozens of these. [`hunger.rs`](../source/worker/vmm/src/vm/portage/hunger.rs) weighs the two. The processors go at once when each of them works through memory that lies over there. Otherwise they go when they have waited for as long as the way there and back takes, more than they can bear: one that works while the others idle, for half of the time.
+Bringing a page takes about 0.3 ms, and going there and back takes as long as some dozens of these. [`hunger.rs`](../source/worker/vmm/src/vm/portage/hunger.rs) weighs the two. The processors go at once when each of them works through memory that lies over there, and not one program that takes turns on all of them. Otherwise they go when they have waited for as long as the way there and back takes, more than they can bear: one that works while the others idle, for half of the time.
 
-A trip can be in vain, since over there they may wait just as much for what is here. So each server tells the other how much was waited for during a stay. They stay where they wait for less, and each trip in vain makes the next one harder.
+A trip can be in vain, since over there they may wait just as much for what is here. So each server tells the other what part of the time was lost to a stay: with waiting for pages, and on the way there and back, when nothing runs at all. They stay where they lose less, and each trip in vain makes the next one twice as rare. A database shows why: while one program loads new accounts onto server 2, others look for old ones, and most of these lie at home. The first version of this rule went where the loader was. It took the database down to 200 transactions a second, from 2,300.
 
 They come home for four reasons: the machine asked something of a device, a packet came in, they need memory of the home's, or they have been away for two seconds or written a lot.
 

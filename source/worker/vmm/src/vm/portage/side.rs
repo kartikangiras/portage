@@ -1216,8 +1216,9 @@ impl Side {
         self.beside.heard()?;
         let (own, bytes) = sent.map_err(|error| line.lost(error))?;
         let both = self.pages.counts();
+        let hunger = lock(&self.hunger).says();
         self.note(&format_args!(
-            "{began:.4} leave {} {why:x?} to={to} stay_ms={:.1} stop_ms={:.1} still_ms={:.1} take_ms={:.1} send_ms={:.1} forget_ms={:.1} took={} changed={} dropped={} own={own} both={} home={}",
+            "{began:.4} leave {} {why:x?} to={to} {hunger} stay_ms={:.1} stop_ms={:.1} still_ms={:.1} take_ms={:.1} send_ms={:.1} forget_ms={:.1} took={} changed={} dropped={} own={own} both={} home={}",
             self.name(),
             (began - since) * 1e3,
             (stopped - began) * 1e3,
@@ -1427,11 +1428,12 @@ impl Side {
             hunger.come(now(), cost);
         }
         count(&self.counts.came, 1);
+        let hunger = format!("{:?} {}", heard.verdict, lock(&self.hunger).says());
         let set = now();
         let touched = heard.touches.len();
         self.goes_on(crossing, heard.touches);
         self.note(&format_args!(
-            "{read_at:.4} arrive {} from={} way_ms={:.1} pages_ms={:.1} set_ms={:.1} again_ms={:.1} touches={touched} changed={} own={}",
+            "{read_at:.4} arrive {} from={} {hunger} way_ms={:.1} pages_ms={:.1} set_ms={:.1} again_ms={:.1} touches={touched} changed={} own={}",
             self.name(),
             line.with,
             (read_at - clock_read) * 1e3,

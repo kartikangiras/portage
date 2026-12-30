@@ -37,6 +37,8 @@ pub const PER_CHUNK: u32 = (CHUNK / PAGE) as u32;
 pub const MOST: u32 = 128;
 /// Who goes through memory of another server's goes on when no more than so many pages that are here lie between.
 const NEAR: u32 = 64;
+/// How many that go through memory are followed at once: the machine's programs take turns on its processors.
+const STREAMS: usize = 16;
 /// What works through a chunk asks for its pages soon after each other: with no more than so many asks for others between.
 /// What needs one here and one there asks for pages of any chunk again too, some time.
 const SOON: u32 = 256;
@@ -160,12 +162,15 @@ impl Run {
     }
 }
 
-/// How one thread goes through memory of the other server's.
+/// How something in the machine goes through memory of the other server's, whatever processor it is on.
 #[derive(Clone, Copy)]
 struct Stream {
     /// The page it last asked for, and how far that was from the one before.
     last: u32,
     step: i32,
+    /// Which ask of all that was, and which its first one, by which it is known.
+    asked: u32,
+    first: u32,
     /// How far from each other the pages were that it was brought then, and the one it asks for next if it goes on.
     by: i32,
     next: u32,
@@ -178,6 +183,8 @@ impl Default for Stream {
         Self {
             last: 0,
             step: 0,
+            asked: 0,
+            first: 0,
             by: 1,
             next: u32::MAX,
             run: 0,
@@ -222,30 +229,34 @@ pub enum Choice {
     /// Its chunk belonged to nobody: this server's from now on.
     Take,
     /// It is another place's: it is brought here, and the rest of `run` with it, or the processors go there. `new` when
-    /// its chunk belonged to nobody and becomes that place's; `much` when the machine works through the chunk.
+    /// its chunk belonged to nobody and becomes that place's; `much` when something works through the chunk, and what.
     Bring {
         from: Place,
         run: Run,
         new: bool,
-        much: bool,
+        much: Option<u32>,
     },
 }
 
 /// What was seen of a chunk of another place's.
 #[derive(Clone, Copy)]
 struct Seen {
-    /// How many pages were brought for asks in it, each soon after the one before, which was the `asked`th of all.
+    /// How many pages were brought for asks in it that went on from no other, each soon after the one before, which was
+    /// the `asked`th of all.
     fresh: u32,
     asked: u32,
-    /// Whether the machine works through it, as far as is known, and how often it was in vain to go to it for that.
-    much: bool,
+    /// Whether the machine goes through it from one page to the next, whether it works on it in any order, as far as is
+    /// known, and how often it was in vain to go to it for that.
+    through: bool,
+    often: bool,
     vain: u8,
 }
 
 const NOTHING_SEEN: Seen = Seen {
     fresh: 0,
     asked: 0,
-    much: false,
+    through: false,
+    often: false,
     vain: 0,
 };
 
@@ -403,8 +414,9 @@ struct Table {
     /// When a processor last needed each page of another place's here, in milliseconds.
     needed: Vec<u32>,
     seen: Vec<Seen>,
-    /// By thread, since the processors came here.
-    streams: HashMap<i32, Stream>,
+    /// Since the processors came here: who goes through memory, and the page that each thread last asked for.
+    streams: Vec<Stream>,
+    last: HashMap<i32, u32>,
     /// How often something here asked for pages of other places'.
     asks: u32,
     crossings: u64,
@@ -678,6 +690,50 @@ impl Table {
         passed.collect()
     }
 
+    /// Who asks for `page`, by its place in `streams`: one that goes on with it, or else a new one, in place of the one that
+    /// asked for nothing for the longest. How far it is from the page before is up to the `thread`.
+    fn goes_on(&mut self, page: u32, thread: i32) -> usize {
+        let last = self.last.insert(thread, page).unwrap_or_default();
+        let next = |stream: &Stream| page == stream.next;
+        // What lies between, if it is here, was gone through without asking for it.
+        let near = |stream: &Stream| {
+            let next = stream.next;
+            page > next && page - next < NEAR && (next..page).all(|page| self.here(page))
+        };
+        let steps = |stream: &Stream| {
+            stream.step != 0 && page.wrapping_sub(stream.last).cast_signed() == stream.step
+        };
+        let find = |goes_on: &dyn Fn(&Stream) -> bool| self.streams.iter().position(goes_on);
+        let nears = find(&near);
+        let at = find(&next).or(nears).or_else(|| find(&steps));
+        let at = at.unwrap_or_else(|| {
+            let asks = self.asks;
+            let new = Stream {
+                last,
+                first: asks,
+                ..Stream::default()
+            };
+            let each = self.streams.iter().enumerate();
+            let oldest = each.max_by_key(|(_, stream)| asks.wrapping_sub(stream.asked));
+            match oldest.map(|(at, _)| at) {
+                Some(at) if self.streams.len() == STREAMS => {
+                    self.streams[at] = new;
+                    at
+                }
+                _ => {
+                    self.streams.push(new);
+                    self.streams.len() - 1
+                }
+            }
+        });
+        let stream = &mut self.streams[at];
+        stream.asked = self.asks;
+        if nears == Some(at) && stream.next != page {
+            (stream.last, stream.next) = (page.wrapping_add_signed(-stream.step), page);
+        }
+        at
+    }
+
     /// How many crossings there were, and what counts for one.
     fn time(&self) -> u64 {
         self.crossings + self.brought / self.for_one
@@ -796,7 +852,8 @@ impl Pages {
                 went: vec![0; total as usize],
                 needed: vec![0; total as usize],
                 seen: vec![NOTHING_SEEN; chunks],
-                streams: HashMap::new(),
+                streams: Vec::with_capacity(STREAMS),
+                last: HashMap::new(),
                 asks: 0,
                 crossings: 0,
                 brought: 0,
@@ -918,18 +975,10 @@ impl Pages {
             false => owner,
         };
         table.asks = table.asks.wrapping_add(1);
-        // What lies between, if it is here, was gone through without asking for it.
-        let next = table
-            .streams
-            .get(&thread)
-            .map_or(page, |stream| stream.next);
-        let on = page > next && page - next < NEAR && (next..page).all(|page| table.here(page));
-        let stream = table.streams.entry(thread).or_default();
-        if on {
-            (stream.last, stream.next) = (page.wrapping_add_signed(-stream.step), page);
-        }
+        let at = table.goes_on(page, thread);
+        let stream = &mut table.streams[at];
         let (step, likely) = stream.asks(page);
-        let through = step == 1 && stream.run >= 4;
+        let (goes_on, through) = (stream.run >= 1, step == 1 && stream.run >= 4);
         let chunk = (page / PER_CHUNK) as usize;
         let first = chunk * PER_CHUNK as usize;
         let end = (first + PER_CHUNK as usize).min(table.owner.len());
@@ -938,7 +987,7 @@ impl Pages {
         let beside = [chunk.wrapping_sub(1), chunk + 1].iter().any(|at| {
             let first = at.checked_mul(PER_CHUNK as usize);
             let whose = first.and_then(|first| table.owner.get(first));
-            whose == Some(&owner) && table.seen[*at].much
+            whose == Some(&owner) && table.seen[*at].often
         });
         let seen = &mut table.seen[chunk];
         if table.asks.wrapping_sub(seen.asked) > SOON {
@@ -947,7 +996,8 @@ impl Pages {
         seen.asked = table.asks;
         if processor && !new && from != DISK {
             let fresh = seen.fresh >> seen.vain;
-            seen.much |= through || fresh >= 96 || (beside && fresh >= 8);
+            seen.through |= through;
+            seen.often |= fresh >= 96 || (beside && fresh >= 8);
         }
         let likely = likely.max(if seen.fresh >= 64 { 16 } else { 1 });
         let there = |page: u32| {
@@ -961,11 +1011,20 @@ impl Pages {
         };
         let likely = Run::new(page, likely, step);
         let run = likely.only(there);
-        table.streams.entry(thread).or_default().next = likely.page(likely.length());
+        // It goes on with the first page after those that are here, or soon are.
+        let soon = |page: u32| there(page) || table.here(page) || table.coming.contains(&page);
+        let ends = (0..likely.length()).map(|nth| likely.page(nth));
+        let next = ends.into_iter().find(|page| !soon(*page));
+        table.streams[at].next = next.unwrap_or_else(|| likely.page(likely.length()));
         let seen = &mut table.seen[chunk];
-        seen.fresh += run.count();
-        // Where most of what is around it lies here, it is quicker to bring the rest than to go.
-        let much = seen.much && from != DISK && theirs * 2 >= end - first;
+        if !goes_on {
+            seen.fresh += run.count();
+        }
+        // One that needs a page here and there does not go through what another one went through. And where most of what is
+        // around it lies here, it is quicker to bring the rest than to go.
+        let works = seen.often || (seen.through && goes_on);
+        let much = works && from != DISK && theirs * 2 >= end - first;
+        let much = much.then_some(table.streams[at].first);
         Choice::Bring {
             from,
             run,
@@ -998,7 +1057,7 @@ impl Pages {
     pub fn in_vain(&self, page: u32) {
         let mut table = lock(&self.table);
         for seen in &mut table.seen {
-            seen.much = false;
+            (seen.through, seen.often) = (false, false);
         }
         if let Some(seen) = table.seen.get_mut((page / PER_CHUNK) as usize) {
             seen.vain = (seen.vain + 1).min(3);
@@ -1213,6 +1272,7 @@ impl Pages {
             table.crossings += 1;
             table.asks = table.asks.wrapping_add(SOON);
             table.streams.clear();
+            table.last.clear();
         }
         let Share { both, was, .. } = &mut table.shares[share];
         let changed = self.changed(both, was);
@@ -2175,7 +2235,7 @@ mod tests {
                             && go
                             && from != DISK
                             && self.did > 2
-                            && (much || here.full() == Some(from)) =>
+                            && (much.is_some() || here.full() == Some(from)) =>
                     {
                         self.cross(usize::from(from - HOME), Some(page));
                         return false;
@@ -2596,7 +2656,7 @@ mod tests {
             match machine.pages[0].choose(page, 7, true) {
                 Choice::Mine | Choice::Coming => {}
                 Choice::Bring { run, much, .. } => {
-                    assert!(!much && run.pages().all(|page| page % 3 == 0));
+                    assert!(much.is_none() && run.pages().all(|page| page % 3 == 0));
                     machine.pages[0].asked(LENDS, run, false);
                     asked.push(run.count());
                 }
@@ -2610,6 +2670,24 @@ mod tests {
         assert_eq!((run.first, run.count(), run.length()), (13, 4, 5));
         assert_eq!(Run::new(9, 7, 2).only(|_| false).count(), 0);
         assert_eq!(Run::new(1, MOST, 1).length(), MOST);
+    }
+
+    #[test]
+    fn who_goes_through_memory_that_was_nobodys_goes_on_from_chunk_to_chunk() {
+        let mut machine = Machine::new(64, &[16, 48], true, 1);
+        let first = 8 * PER_CHUNK;
+        (0..first).for_each(|page| machine.reach(page, true));
+        let mut asked = Vec::new();
+        for page in first..first + 3 * PER_CHUNK {
+            if let Choice::Bring { from, run, new, .. } = machine.pages[0].choose(page, 7, true) {
+                machine.pages[0].asked(from, run, new);
+                asked.push((run.count(), new));
+            }
+        }
+        let counts: Vec<u32> = asked.iter().map(|(count, _)| *count).collect();
+        assert_eq!(counts[..8], [2, 4, 16, 64, MOST, MOST, MOST, 42]);
+        assert_eq!(counts[8..], [MOST; 8]);
+        assert_eq!(asked.iter().filter(|(_, new)| *new).count(), 3);
     }
 
     #[test]
@@ -2633,7 +2711,7 @@ mod tests {
         let total = machine.pages[0].total;
         lock(&machine.pages[0].table).owner.fill(LENDS);
         let much = |machine: &Machine, page| match machine.pages[0].choose(page, 7, true) {
-            Choice::Bring { much, .. } => much,
+            Choice::Bring { much, .. } => much.is_some(),
             other => panic!("{other:?}"),
         };
         // One page here and one there, a hundred times as many as a chunk takes to count as worked through.
@@ -2650,12 +2728,48 @@ mod tests {
         let mut page = 0;
         while page < total {
             much(&machine, page);
-            page = lock(&machine.pages[0].table).streams[&7].next;
+            page = lock(&machine.pages[0].table).streams[0].next;
         }
-        assert!(much(&machine, 900 * PER_CHUNK) && much(&machine, 77 * PER_CHUNK));
+        // for whoever goes on from there, and not for one that needs a page of it,
+        let goes_on = |page| [much(&machine, page), much(&machine, page + 2)];
+        assert_eq!(goes_on(900 * PER_CHUNK), [false, true]);
+        assert_eq!(goes_on(77 * PER_CHUNK), [false, true]);
         // until it was in vain to go for one of them.
         machine.pages[0].in_vain(77 * PER_CHUNK);
-        assert!(!much(&machine, 900 * PER_CHUNK) && !much(&machine, 78 * PER_CHUNK));
+        assert_eq!(goes_on(901 * PER_CHUNK), [false, false]);
+    }
+
+    #[test]
+    fn several_that_take_turns_on_the_processors_are_told_apart() {
+        let mut machine = Machine::new(1024, &[512, 512], false, 3);
+        lock(&machine.pages[0].table).owner.fill(LENDS);
+        let asks =
+            |machine: &Machine, page, thread| match machine.pages[0].choose(page, thread, true) {
+                Choice::Bring { run, .. } => (run.count(), run.step),
+                other => panic!("{other:?}"),
+            };
+        let mut at = [10_000, 50_000, 90_000];
+        for count in [2, 4, 16, 64, MOST, MOST] {
+            for (which, page) in at.iter_mut().enumerate() {
+                // Each comes to be on the other processor now and then, and others need a page here and there.
+                let thread = machine.any(2) as i32;
+                assert_eq!(
+                    asks(&machine, *page, thread),
+                    (count.min(PER_CHUNK), 1),
+                    "{which}"
+                );
+                *page += count;
+                for _ in 0..3 {
+                    let page = 120_000 + machine.any(100_000) as u32;
+                    asks(&machine, page, thread);
+                }
+            }
+        }
+        // More than are followed: the one that asked for nothing for the longest is new again.
+        for page in 0..STREAMS as u32 {
+            asks(&machine, 230_000 + page * page * 100, 5);
+        }
+        assert_eq!(asks(&machine, at[0], 0), (2, 1));
     }
 
     #[test]
