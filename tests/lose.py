@@ -50,7 +50,7 @@ def lose(asked):
         began = said = time.time()
         while not (heard := [line for line in machine.lines("machine.txt") if line.startswith("check:")]):
             if machine.runs.poll() is not None or time.time() - began > 120:
-                print(f"the machine does not start: see {machine.logs}")
+                print(f"the machine does not start: {machine.why()}\nmore of it is in {machine.logs}")
                 return False
             time.sleep(0.2)
         machine.ask(10**6)

@@ -224,6 +224,11 @@ class Machine:
             whole = file.read().split(b"\n")[:-1]
         return whole[-1].decode(errors="replace") if whole else None
 
+    def why(self):
+        """What was said last of a machine that did not start."""
+        said = [self.last(name) for name in ("machine.txt", "monitor.txt")]
+        return next((line.strip() for line in said if line), "nobody said why")
+
     def said(self):
         """What its monitor said last of where it lies."""
         line = self.last("said")
