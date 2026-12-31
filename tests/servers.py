@@ -405,5 +405,25 @@ def tell(machine, end, told):
     return bad == 0 and broken == 0
 
 
+def runs_whole_machines():
+    """Whether this host's KVM runs the machine that these tests are about, for a moment and on one server. Some of GitHub's
+    servers run the smallest machine there is, and refuse this one as soon as its first processor is entered. True where
+    nothing is built yet that could tell."""
+    if not (BUILT / "disk.img").exists():
+        return True
+    machine = Machine(300, 500, 300, [])
+    try:
+        machine.start(100, 5)
+        began = time.time()
+        while time.time() - began < 60 and machine.runs.poll() is None:
+            if any(line.startswith(("machine:", "check:")) for line in machine.lines("machine.txt")):
+                return True
+            time.sleep(0.2)
+        said = "\n".join([machine.why(), *machine.lines("monitor.txt")])
+        return not re.search("FailEntry|entry fail", said, re.IGNORECASE)
+    finally:
+        machine.end()
+
+
 if __name__ == "__main__":
-    print(f"runs_machines={'yes' if runs_machines() else 'no'}")
+    print(f"runs_machines={'yes' if runs_machines() and runs_whole_machines() else 'no'}")

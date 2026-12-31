@@ -38,7 +38,7 @@ jobs:
       - name: Whether this server can run virtual machines
         id: server
         if: env.there == 'yes'
-        run: sudo python3 tests/servers.py | tee -a "$GITHUB_OUTPUT"
+        run: sudo python3 tests/servers.py | grep "^runs_machines=" | tee -a "$GITHUB_OUTPUT"
       - name: Lose a server, again and again
         if: steps.server.outputs.runs_machines == 'yes'
         run: .github/say.sh "500 lost servers, part ${{ matrix.part }} of 20" sudo tests/lose.py --times 500 --seed $((GITHUB_RUN_NUMBER * 100 + ${{ matrix.part }}))

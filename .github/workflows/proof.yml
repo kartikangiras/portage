@@ -73,19 +73,33 @@ jobs:
           chmod +x tests/.built/{virtax-vmm,portage-try,check}
           lscpu | grep -E '^(Model name|CPU\(s\)|Virtualization)'; uname -r; free -h | head -2; ls -l /dev/kvm
           cat /sys/devices/system/clocksource/clocksource0/current_clocksource
+      - name: Whether it can run virtual machines
+        id: server
+        run: sudo python3 tests/servers.py | grep "^runs_machines=" | tee -a "$GITHUB_OUTPUT"
+      - name: It cannot
+        if: steps.server.outputs.runs_machines == 'no'
+        run: |
+          echo "::notice title=A machine bigger than its server::Left out: KVM on this server of GitHub's makes virtual machines, and refuses to run them ($(lscpu | sed -n 's/^Model name: *//p')). The 20 servers of the loss test say how many of them do."
       - name: One and the same on one server, and on two
+        if: steps.server.outputs.runs_machines == 'yes'
         run: .github/say.sh "A machine bigger than its server" sudo tests/run.py
       - name: One that grows as it runs
+        if: steps.server.outputs.runs_machines == 'yes'
         run: .github/say.sh "One that grows as it runs" sudo tests/grow.py
       - name: One whose memory comes to where it is used
+        if: steps.server.outputs.runs_machines == 'yes'
         run: .github/say.sh "One whose memory comes to where it is used" sudo tests/busy.py --cpus 2 --seconds 180
       - name: One that no two of its three servers could hold
+        if: steps.server.outputs.runs_machines == 'yes'
         run: .github/say.sh "One that no two of its three servers could hold" sudo tests/run.py --servers 3 --machine 2700 --fill 2500 --server 1300 --home 920
       - name: One that loses two of its three servers again and again
+        if: steps.server.outputs.runs_machines == 'yes'
         run: .github/say.sh "One that loses two of its three servers, 100 times" sudo tests/lose.py --servers 3 --times 100
       - name: One without a copy of what the others have, which has to end with the first server that it loses
+        if: steps.server.outputs.runs_machines == 'yes'
         run: .github/say.sh "Without the copy" sudo tests/lose.py --no-copy
       - name: One that is stopped by force, of which nothing may stay behind
+        if: steps.server.outputs.runs_machines == 'yes'
         run: .github/say.sh "Stopped by force, 40 times" sudo tests/stop.py --times 40
       - name: What was written down
         if: failure()
@@ -115,12 +129,12 @@ jobs:
       - name: Whether it can run virtual machines
         id: server
         run: |
-          sudo python3 tests/servers.py | tee -a "$GITHUB_OUTPUT"
+          sudo python3 tests/servers.py | grep "^runs_machines=" | tee -a "$GITHUB_OUTPUT"
           if [ -d /sys/module/kvm_intel ]; then echo Y | sudo tee /sys/module/kvm_intel/parameters/dump_invalid_vmcs; fi
       - name: It cannot
         if: steps.server.outputs.runs_machines == 'no'
         run: |
-          echo "::notice title=250 lost servers, part ${{ matrix.part }} of 20::Left out: KVM on this server of GitHub's makes virtual machines, and refuses to run even the smallest ($(lscpu | sed -n 's/^Model name: *//p'))."
+          echo "::notice title=250 lost servers, part ${{ matrix.part }} of 20::Left out: KVM on this server of GitHub's makes virtual machines, and refuses to run them ($(lscpu | sed -n 's/^Model name: *//p'))."
       - name: A processor of a machine goes on with what it is given
         if: steps.server.outputs.runs_machines == 'yes'
         run: |
