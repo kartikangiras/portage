@@ -78,6 +78,22 @@ pub fn borrows(memory: u64, most: u64, fittings: &mut Fittings) -> anyhow::Resul
     Ok(())
 }
 
+/// How long a server may be silent before the others take it for lost, where `VIRTAX_PORTAGE_PATIENCE` says so in seconds:
+/// the machine's home waits so long for a server that lends, and that one twice as long for the home. A host that stands
+/// still for some seconds now and then is not lost, and taking it for lost costs all that it had: that comes from the disk
+/// then. The longer the patience, the later a machine goes on after a server that is truly gone.
+pub fn patience() -> Option<std::time::Duration> {
+    let said = std::env::var("VIRTAX_PORTAGE_PATIENCE").ok()?;
+    let seconds = said
+        .parse::<f64>()
+        .ok()
+        .filter(|seconds| (0.2..=120.0).contains(seconds));
+    if seconds.is_none() {
+        tracing::warn!(%said, "VIRTAX_PORTAGE_PATIENCE is not a number of seconds from 0.2 to 120: it is left as it is");
+    }
+    seconds.map(std::time::Duration::from_secs_f64)
+}
+
 /// Pages on their way between servers pass through this program's own memory, hundreds at a time and on many threads. The C
 /// library keeps for each thread the most that it ever needed at once, and that adds up to hundreds of megabytes that
 /// nothing uses, on a server whose memory is counted. Told so, it gives what is large back to the kernel as soon as it is

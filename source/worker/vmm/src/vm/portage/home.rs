@@ -27,8 +27,9 @@ use crate::proof::Key;
 use crate::vm::vcpu::{Buses, Processors};
 use crate::vm::{Ending, pci, serial};
 
-/// How often a server that lends is asked what time it is, and how long it may take to say, in seconds: one that does not
-/// is gone. That it is not, and only slow, does no harm: it is asked again as any other.
+/// How often a server that lends is asked what time it is, and how long it may take to say unless [`super::patience`] says
+/// otherwise: one that does not is gone. That it is not, and only slow, costs what it had, which comes from the disk then;
+/// it is asked again as any other.
 const ASKS: f64 = 0.5;
 const ANSWERS: Duration = Duration::from_millis(1500);
 /// How often a server that was lost is asked whether it lends again, in seconds, and how often what lies on the disk is
@@ -492,7 +493,7 @@ fn calls(side: &Side, wakers: &[OwnedFd]) {
 /// Compares the two servers' clocks for as long as both are there: they drift apart. It shows, too, that the other one is.
 fn clocks(side: &Side, line: &Arc<Line>) -> Result<(), Trouble> {
     let mut answers = lock(&line.link.call).try_clone()?;
-    answers.set_read_timeout(Some(ANSWERS))?;
+    answers.set_read_timeout(Some(super::patience().unwrap_or(ANSWERS)))?;
     let mut seen = VecDeque::from([(now(), line.ahead(), 1e-3)]);
     while side.lives(ASKS) {
         let lost = |error: std::io::Error| {

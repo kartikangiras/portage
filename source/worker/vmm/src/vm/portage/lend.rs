@@ -431,7 +431,8 @@ fn due(side: &Side, log: &Log, behind: u64) -> anyhow::Result<()> {
 /// Hears the machine's home call the processors, ask what time it is here, or say that the machine has ended.
 fn called(side: &Side, line: &Arc<Line>) -> Result<(), Trouble> {
     let mut call = lock(&line.link.call).try_clone()?;
-    call.set_read_timeout(Some(SILENCE))?;
+    let silence = super::patience().map_or(SILENCE, |patience| SILENCE.max(patience * 2));
+    call.set_read_timeout(Some(silence))?;
     let mut word = [0; 9];
     loop {
         let gone = |error: std::io::Error| {
