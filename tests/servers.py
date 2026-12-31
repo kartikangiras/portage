@@ -430,7 +430,14 @@ def tell(machine, end, told):
     most = [f"{server.most()} MiB of server {number}" for number, server in enumerate(machine.servers, 1)]
     print(f"  most used  {', '.join(most)}")
     print(f"  wrong      {bad} bytes")
-    return bad == 0 and broken == 0
+    # Where VIRTAX_PORTAGE_PROVE is set, the servers compared, each time the processors crossed, every page that both had.
+    said = [line for number in range(1, len(machine.lent) + 2) for line in machine.lines(f"trace-{number}")]
+    compared, unlike = sum(" prove from=" in line for line in said), [line for line in said if " PROVE " in line]
+    if compared:
+        found = "all the same" if not unlike else "NOT all the same, or not all where they belong:"
+        print(f"  compared   {compared} times every page that two of its servers both have: {found}")
+        print("".join(f"    {line[:400]}\n" for line in unlike[:12]), end="")
+    return bad == 0 and broken == 0 and not unlike
 
 
 def runs_whole_machines():

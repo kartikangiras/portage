@@ -142,11 +142,12 @@ jobs:
           echo "::notice title=Three servers, part ${{ matrix.part }} of 10::Left out: KVM on this server of GitHub's makes virtual machines, and refuses to run them ($(lscpu | sed -n 's/^Model name: *//p'))."
       - name: One that no two of its three servers could hold, for three minutes
         if: steps.server.outputs.runs_machines == 'yes'
-        run: .github/say.sh "Three servers, part ${{ matrix.part }} of 10" sudo tests/run.py --servers 3 --machine 2700 --fill 2500 --server 1300 --home 920 --seconds 180
+        # On half of them the servers compare, at every crossing, every page that two of them both have.
+        run: .github/say.sh "Three servers, part ${{ matrix.part }} of 10" sudo ${{ matrix.part > 5 && 'VIRTAX_PORTAGE_PROVE=1' || '' }} tests/run.py --servers 3 --machine 2700 --fill 2500 --server 1300 --home 920 --seconds 180
       - name: Which server this was, and what it found
         if: always() && steps.server.outputs.runs_machines == 'yes'
         run: |
-          echo "::notice title=Three servers, part ${{ matrix.part }} of 10::$(lscpu | sed -n 's/^Model name: *//p'), Linux $(uname -r):$(grep -E '^  (memory|wrong) ' said.txt | tr -s ' ' | paste -sd ';')"
+          echo "::notice title=Three servers, part ${{ matrix.part }} of 10::$(lscpu | sed -n 's/^Model name: *//p'), Linux $(uname -r):$(grep -E '^  (memory|wrong|compared) ' said.txt | tr -s ' ' | paste -sd ';')"
       - name: What was written down
         if: failure()
         run: sudo sh -c 'tail -n 40 tests/.built/last-run/*.txt'
