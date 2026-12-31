@@ -29,6 +29,10 @@ The memory is a file in RAM that is mapped twice. The machine and its devices re
 
 Three things about a page can be asked at any time, and have to agree: what the table says, what lies in memory, and what the other place believes. Most of the hard mistakes were moments in which two of them did not.
 
+**Which server gets a page that the home has no room for.** With one lender there is nothing to choose. With two, the first version gave each stretch to the lender with the most room left, so they took turns every few GiB. A model of 59 GiB then lay on both in slices, every layer of it on both, and a token needed pages from both: it wrote 0.2 tokens a second. Now a stretch goes to the lender that has its neighbour, and otherwise to the one that already has the most of the machine. One lender is full before the next begins, what is near in the machine is near on a server, and the same model writes 1.0.
+
+**The monitor's own memory.** Pages on their way pass through the monitor, hundreds at a time and on many threads. The C library keeps for each thread the most that it ever needed, and that grew to 300 MiB which nothing used, on a server whose memory is counted to the megabyte. A loss test on one of GitHub's servers found it: Linux killed the home's monitor after 67 losses. Now the monitor has the library give what is large back to the kernel as soon as it is free.
+
 ## How a page comes
 
 `Side::serve` hears that a thread waits for a page, and `Pages::choose` says what to do about it. If the page is another server's, the monitor either has the processors go there ([when](#when-the-processors-go)), or it asks for the page and up to 127 more: which ones follows from what was asked for before. The machine's programs take turns on its processors, so the monitor follows up to 16 at once that go through memory from one page to the next, whatever processor each of them is on by now.
@@ -123,6 +127,8 @@ The file needs as much room as the others may hold of the machine, and beside it
 - What still waits to be written to the disk is read from where it waits. If the disk fails, that is noted, and the next loss ends the machine with that reason. It never goes on with a page that it is not sure of.
 
 **When a server counts as gone.** Its connections break at once when its program dies. A server that falls silent, frozen or cut off, is given up after two seconds at most: the home asks it for the time twice a second and waits 1.5 seconds for the answer. If it was only slow, that does no harm: it finds its connections closed, forgets the machine, and lends anew.
+
+That is right between servers of one room. Between hosts of a cloud the network itself can pause for longer: at boxd it stood still for one to three seconds about every twenty minutes on 31 December, and each time the home gave up every server that lent to it, with all that they had. So the wait can be set, with `VIRTAX_PORTAGE_PATIENCE` in the worker's environment, in seconds from 0.2 to 120. The home waits that long, and a lender twice as long for the home. With 8 seconds a machine of 64 GiB lost no server in an hour with three such pauses. The price is that it also goes on 8 seconds later after a server that is truly gone.
 
 **When it is back.** The home asks every second whether the address lends again. A lender always starts with nothing. It gets its part of the machine from the disk and from what lies at home, some pages at a time, while the machine runs.
 
