@@ -350,6 +350,8 @@ fn one(cross: TcpStream, listener: &TcpListener, most: u64, key: Key) -> anyhow:
         took: Mutex::default(),
         needed: Mutex::default(),
         needs: Condvar::new(),
+        ahead: Mutex::default(),
+        aheads: Condvar::new(),
         counts: Counts::default(),
         trace: side::trace(),
         endings,
@@ -383,6 +385,7 @@ fn one(cross: TcpStream, listener: &TcpListener, most: u64, key: Key) -> anyhow:
         watch: Some(laid.watch),
     };
     spawn("portage-leave", &side, |side| side.leaves())?;
+    spawn("portage-ahead", &side, |side| side.goes_ahead())?;
     attend("portage-arrive", &side, &line, Side::arrives)?;
     attend("portage-give", &side, &line, Side::gives)?;
     attend("portage-take", &side, &line, Side::takes)?;

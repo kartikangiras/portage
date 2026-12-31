@@ -1006,6 +1006,30 @@ impl Pages {
         table.owner.get(page as usize).copied().unwrap_or(NOBODY)
     }
 
+    /// Those pages of `run` that could be brought now, and where from: each part another server's, none of it here or on its
+    /// way here or away.
+    pub fn away(&self, run: Run) -> Vec<(Place, Run)> {
+        let table = lock(&self.table);
+        let owner = |page: u32| table.owner.get(page as usize).copied().unwrap_or(NOBODY);
+        let away = |page: u32| {
+            let theirs = ![self.me, NOBODY, DISK].contains(&owner(page));
+            theirs
+                && !table.here(page)
+                && !table.coming.contains(&page)
+                && !table.going.contains(&page)
+        };
+        // A server that lends asks the machine's home for everything.
+        let from = |page: u32| if self.me == HOME { owner(page) } else { HOME };
+        let mut parts: Vec<(Place, Run)> = Vec::new();
+        for page in run.pages().filter(|page| away(*page)) {
+            if !parts.iter().any(|(place, _)| *place == from(page)) {
+                let part = run.only(|other| away(other) && from(other) == from(page));
+                parts.push((from(page), part));
+            }
+        }
+        parts
+    }
+
     /// What to do about `page`, which `thread` waits for here, that of a `processor` or of a device.
     pub fn choose(&self, page: u32, thread: i32, processor: bool) -> Choice {
         let mut table = lock(&self.table);
@@ -2828,6 +2852,30 @@ mod tests {
         // It goes to the end of the memory at most, and no further than some way.
         assert_eq!(table.ahead(HOME, 199, 1, true), PER_CHUNK);
         assert_eq!(table.ahead(HOME, 100, 1, true), AHEAD as u32 * PER_CHUNK);
+    }
+
+    #[test]
+    fn what_is_away_can_be_asked_for_again_and_what_is_here_or_coming_cannot() {
+        let machine = Machine::new(8, &[4, 4], true, 1);
+        let home = &machine.pages[0];
+        {
+            let mut table = lock(&home.table);
+            table.owner.fill(HOME);
+            table.owner[100..108].fill(LENDS);
+            table.coming.insert(102);
+            table.going.insert(103);
+        }
+        let parts = home.away(Run::new(98, 12, 1));
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].0, LENDS);
+        let pages: Vec<u32> = parts[0].1.pages().collect();
+        assert_eq!(pages, [100, 101, 104, 105, 106, 107]);
+        assert!(home.away(Run::new(0, 16, 1)).is_empty());
+        // A server that lends asks the home, whoever has it.
+        let lends = &machine.pages[1];
+        lock(&lends.table).owner[200..204].fill(HOME);
+        let parts = lends.away(Run::new(200, 4, 1));
+        assert_eq!((parts.len(), parts[0].0, parts[0].1.count()), (1, HOME, 4));
     }
 
     #[test]

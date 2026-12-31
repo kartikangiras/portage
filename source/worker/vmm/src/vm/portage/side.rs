@@ -6,7 +6,7 @@
 //! where they left the home, as if they had never been away. Nobody else saw them there, for the machine's devices stood
 //! still until they came back.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -52,6 +52,9 @@ const WAIT: usize = 64 << 10;
 const MANY: f64 = 1.25;
 /// Of a page's server and the home's disk the slower one is asked too, after so many asks for each time that it is slower.
 const TRIES: f64 = 64.0;
+/// How many runs of pages are known that were brought here for the processors: they are asked for again as soon as the
+/// processors come the next time, all at once, and not one after another as each is missed.
+const AHEAD: usize = 512;
 
 /// What the machine asked of a device while its processors were away from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +150,8 @@ pub struct Counts {
     pub settled: AtomicU64,
     /// How many came from the disk, though the server that has them is there.
     pub read: AtomicU64,
+    /// How many were asked for as the processors came, before they were missed.
+    pub ahead: AtomicU64,
     /// How long the processors were here, all their stays that are over.
     pub stayed_us: AtomicU64,
 }
@@ -357,6 +362,15 @@ pub struct Needed {
     many: bool,
 }
 
+/// What the processors needed here of other servers, the oldest first: they tend to need it each time that they are here.
+#[derive(Default)]
+pub struct Ahead {
+    runs: VecDeque<Run>,
+    known: HashSet<u32>,
+    /// The processors came since it was last asked for.
+    came: bool,
+}
+
 /// One server's part of the machine.
 pub struct Side {
     pub me: Place,
@@ -384,6 +398,9 @@ pub struct Side {
     /// At home, what of other places' its processors need there.
     pub needed: Mutex<Needed>,
     pub needs: Condvar,
+    /// What is asked for as soon as the processors come.
+    pub ahead: Mutex<Ahead>,
+    pub aheads: Condvar,
     pub counts: Counts,
     pub endings: UnboundedSender<Ending>,
     /// Where each crossing is written down, when that is asked for.
@@ -620,10 +637,69 @@ impl Side {
                 }
                 let thread = processor.then_some(fault.thread);
                 self.bring(from, run, new, thread, others)?;
+                if processor && !new && from != DISK {
+                    self.missed(run);
+                }
                 self.is_full();
             }
         }
         Ok(())
+    }
+
+    /// The processors had to wait here for the pages of `run`.
+    fn missed(&self, run: Run) {
+        let mut ahead = lock(&self.ahead);
+        if !ahead.known.insert(run.first) {
+            return;
+        }
+        ahead.runs.push_back(run);
+        if ahead.runs.len() > AHEAD
+            && let Some(old) = ahead.runs.pop_front()
+        {
+            ahead.known.remove(&old.first);
+        }
+    }
+
+    /// Asks for what the processors needed here the times before, each time that they have come, until the machine ends:
+    /// what they do here they mostly do each time, and a page that is asked for when it is missed costs a wait each.
+    pub fn goes_ahead(&self) -> anyhow::Result<()> {
+        if std::env::var_os("VIRTAX_PORTAGE_NOT_AHEAD").is_some() {
+            return Ok(());
+        }
+        loop {
+            let runs: Vec<Run> = {
+                let ahead = lock(&self.ahead);
+                let waits = |ahead: &mut Ahead| !ahead.came && !self.ended();
+                let ahead = self.aheads.wait_while(ahead, waits);
+                let mut ahead = ahead.unwrap_or_else(PoisonError::into_inner);
+                ahead.came = false;
+                ahead.runs.iter().copied().collect()
+            };
+            if self.ended() {
+                return Ok(());
+            }
+            for run in runs {
+                match self.asks_ahead(run) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(trouble) => self.bear(trouble)?,
+                }
+            }
+        }
+    }
+
+    /// Asks for those pages of `run` that are another server's, as a page that is missed is; false when the processors
+    /// are not here any more.
+    fn asks_ahead(&self, run: Run) -> Result<bool, Trouble> {
+        let _serving = lock(&self.serving);
+        if lock(&self.state).place != Where::Here {
+            return Ok(false);
+        }
+        for (from, run) in self.pages.away(run) {
+            count(&self.counts.ahead, u64::from(run.count()));
+            self.bring(from, run, false, None, 0)?;
+        }
+        Ok(true)
     }
 
     /// How long it takes to bring a page: one of as many as are brought at once, and one of some.
@@ -1560,6 +1636,8 @@ impl Side {
         let set = now();
         let touched = heard.touches.len();
         self.goes_on(heard.touches);
+        lock(&self.ahead).came = true;
+        self.aheads.notify_one();
         self.note(&format_args!(
             "{read_at:.4} arrive {} from={} {hunger} way_ms={:.1} pages_ms={:.1} set_ms={:.1} again_ms={:.1} touches={touched} changed={} own={}",
             self.name(),
@@ -1663,6 +1741,8 @@ impl Side {
         self.changed.notify_all();
         drop(lock(&self.needed));
         self.needs.notify_all();
+        drop(lock(&self.ahead));
+        self.aheads.notify_all();
     }
 }
 
