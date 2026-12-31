@@ -31,6 +31,8 @@ elif [ $code != 0 ] || [ -n "${TELL:-}" ]; then
         echo "$(lscpu | sed -n 's/^Model name: *//p'), Linux $(uname -r)"
         grep -H . /sys/module/kvm_*/parameters/* 2> /dev/null | sed 's|.*/||' | paste -sd ' '
         tail -n 70 <<< "$said"
+        # Where the machine's own check found something wrong, and what it found there.
+        sudo sh -c 'grep -h WRONG tests/.built/last-run*/machine.txt tests/.built/last-run*/ask.txt' 2> /dev/null | head -n 24
         sudo dmesg | grep -vE 'systemd|audit|apparmor|loop[0-9]' | tail -n 90
     } | notes
 fi

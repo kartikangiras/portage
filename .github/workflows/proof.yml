@@ -104,6 +104,15 @@ jobs:
       - name: What was written down
         if: failure()
         run: sudo sh -c 'tail -n 40 tests/.built/last-run/*.txt'
+      - name: All of it, to look into
+        if: failure()
+        run: sudo sh -c 'cd tests/.built/last-run && tar czf /tmp/last-run.tgz --exclude=disk.img --exclude=assets --exclude="*.sock" .' && sudo chmod 644 /tmp/last-run.tgz
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: machine-bigger-than-its-server
+          path: /tmp/last-run.tgz
+          retention-days: 14
 
   losses:
     name: 250 lost servers
