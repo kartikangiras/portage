@@ -15,6 +15,7 @@ These are the outputs of the runs on 28 and 29 December 2026, as the programs wr
 | [`harder-cases.txt`](harder-cases.txt) | Seven of the harder cases on two servers |
 | [`two-emulated-servers.txt`](two-emulated-servers.txt) | The eighth, on two servers emulated by QEMU |
 | [`again.txt`](again.txt) | The language model and harder cases once more, on the 29th, with the code as it is here |
+| [`big-model.txt`](big-model.txt) | gpt-oss-120b, 59 GiB, on 31 December: in one machine on three boxd machines, in the words of [`model.sh`](../cluster/model.sh) inside it, and on one of these servers alone. Of the lines that say how much is loaded, every thirtieth is kept |
 
 Lines like `left server 1 for: Full 424  Page 149` say why the processors left. `Page` is memory that lies on the other server. `Full` is that too, when so much of the other server's memory had been brought here that there was no room for more. `Device` is something asked of a device, and `Called` something that came in.
 

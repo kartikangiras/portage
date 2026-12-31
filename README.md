@@ -8,13 +8,14 @@ In a portage, people carry a boat over land to the next water. Here the processo
 
 It is for the machine that has outgrown its server on a day when no bigger one is free. Here it is a database. PostgreSQL holds 197 million accounts in memory, 31.5 GiB of them, and the larger of the two servers has 31.4 GiB in all. It worked on both for an hour. After every three minutes of transactions an audit read all of the accounts, and the books balanced every time.
 
-| Measured on two boxd machines, 28 to 30 December 2026 | |
+| Measured on boxd machines, 28 to 31 December 2026 | |
 |---|---|
 | A database of 31.5 GiB on servers of 31.4 and 7.8 GiB | 6,169,068 transactions in an hour, 16 audits of all accounts, **0 wrong** |
 | The same machine without that line in the cluster file | refused by virtax: "no worker has room for the machine" |
 | Its transactions a second, between the audits | 2,285 on two servers, 5,517 on one server with a smaller database that fits |
 | A language model that fits in neither server | **5.2 tokens a second** on both, 6.3 on one server with room for it, 0.9 on one without |
 | A language model of 30 GiB on servers of 31.4 and 7.8 GiB | **6.0 to 6.7 tokens a second** once it is warm, 2.4 in its first answer |
+| A language model of 59 GiB on three servers of 32 GiB | **1.0 to 1.1 tokens a second** once it is warm, 0.2 to 0.5 on one such server alone, which reads it from its disk |
 | A machine that writes all of its memory and checks every byte | 660 GiB read back in 7 minutes, **0 wrong bytes**, before the home kept a copy ([less now](#what-it-cannot-do-yet)) |
 | A lending server that is lost at a random moment, 1,000 times | **0 wrong bytes**, 0 broken connections |
 | Every order in which things can happen to a page, on two servers and on three | 34.1 million states walked through, 23 of 23 planted mistakes found |
@@ -94,21 +95,21 @@ A machine trusts its hardware completely. If one byte of its memory is old, if i
 
 ## How well it is built
 
-The new code is a module of its own in virtax's monitor, with 7,600 lines and 2,100 lines of tests, and a smaller one in the worker, with 340 and 140. 63 of virtax's own files gain about 1,000 lines, where something has to ask the two. A machine that fits its server runs as before: all 326 of virtax's own tests of the monitor pass, on real KVM, and so do the 1,097 of the worker and the 362 of the installer.
+The new code is a module of its own in virtax's monitor, with 8,100 lines and 2,500 lines of tests, and a smaller one in the worker, with 340 and 140. 63 of virtax's own files gain about 1,000 lines, where something has to ask the two. A machine that fits its server runs as before: all 326 of virtax's own tests of the monitor pass, on real KVM, and so do the 1,097 of the worker and the 362 of the installer.
 
 | File in [`worker/vmm/src/vm/portage`](source/worker/vmm/src/vm/portage) | Lines | What it is for |
 |---|---|---|
-| [`pages.rs`](source/worker/vmm/src/vm/portage/pages.rs) | 1,866 | Which server has a page, and what goes along at a crossing |
-| [`busy.rs`](source/worker/vmm/src/vm/portage/pages/busy.rs) | 469 | Which pages the machine uses, and which can change places |
-| [`side.rs`](source/worker/vmm/src/vm/portage/side.rs) | 1,621 | The crossing, as each side goes through it, and a server that is lost in the middle of it |
-| [`home.rs`](source/worker/vmm/src/vm/portage/home.rs) | 748 | What the home does beside: it finds the others, gives one up and takes it back |
-| [`lend.rs`](source/worker/vmm/src/vm/portage/lend.rs) | 564 | The server that lends |
+| [`pages.rs`](source/worker/vmm/src/vm/portage/pages.rs) | 1,938 | Which server has a page, and what goes along at a crossing |
+| [`busy.rs`](source/worker/vmm/src/vm/portage/pages/busy.rs) | 518 | Which pages the machine uses, and which can change places |
+| [`side.rs`](source/worker/vmm/src/vm/portage/side.rs) | 1,756 | The crossing, as each side goes through it, and a server that is lost in the middle of it |
+| [`home.rs`](source/worker/vmm/src/vm/portage/home.rs) | 754 | What the home does beside: it finds the others, gives one up and takes it back |
+| [`lend.rs`](source/worker/vmm/src/vm/portage/lend.rs) | 571 | The server that lends |
 | [`link.rs`](source/worker/vmm/src/vm/portage/link.rs) | 534 | What the servers say to each other |
 | [`served.rs`](source/worker/vmm/src/vm/portage/served.rs) | 484 | virtax's volumes as the disk of such a machine |
 | [`keeper.rs`](source/worker/vmm/src/vm/portage/keeper.rs) | 406 | The copy, on the home's disk, of what the others have |
-| [`mod.rs`](source/worker/vmm/src/vm/portage/mod.rs) | 371 | Where the parts come together |
-| [`carried.rs`](source/worker/vmm/src/vm/portage/carried.rs) | 328 | Processors, interrupt controllers and clocks |
-| [`hunger.rs`](source/worker/vmm/src/vm/portage/hunger.rs) | 217 | When the processors go, and when they stay |
+| [`mod.rs`](source/worker/vmm/src/vm/portage/mod.rs) | 423 | Where the parts come together |
+| [`carried.rs`](source/worker/vmm/src/vm/portage/carried.rs) | 369 | Processors, interrupt controllers and clocks |
+| [`hunger.rs`](source/worker/vmm/src/vm/portage/hunger.rs) | 324 | When the processors go, and when they stay |
 | [`proof.rs`](source/worker/vmm/src/proof.rs), beside it | 126 | How two servers prove that they are of one cluster |
 | [`lent.rs`](source/worker/bin/src/lent.rs), in the worker | 339 | What a worker lends and borrows, and how much memory that leaves its machines |
 
@@ -181,6 +182,20 @@ It reads all of its memory for every token. This one is Qwen3 with 4 billion par
 Server 1 was faster on the 29th, and the machine on both gained less from that, for nearly half of its work is on server 2. That day two processors wrote 9.0 tokens a second on the two servers, and four wrote 15.9 on the two halves, without a run beside them to compare.
 
 **A model that no server here can hold.** Qwen3 with 30 billion parameters is 30.3 GiB at 8 bits. It ran in a machine of 33.5 GiB with two processors, on boxd machines of 31.4 and 7.8 GiB, and answered three questions twice with 200 tokens each. It wrote 2.4, 4.9 and 6.0 tokens a second, and then 5.7, 6.5 and 6.7. The first answer is slow, because the servers still learn where the processors work and which pages belong where. A day earlier the same run wrote 2.8, 5.0 and 5.6 and then got slower, since the edges of every stretch of the model came home page by page. No boxd machine is large enough to hold this model alone, so there is no run on one server to compare with. The file's SHA-256 was still right at the end.
+
+**A model twice as large as any server.** gpt-oss-120b is 59.0 GiB. On 31 December it ran in one machine of 64 GiB with two processors, on three boxd machines of 32 GiB that stand on three hosts. One was the home, and the two others lent 26 and 24 GiB. The model was loaded in 35 minutes and answered three questions twice, with 200, 165 and 11 tokens. It wrote 0.6, 0.8 and 0.7 tokens a second, and then 1.0, 1.0 and 1.1. In that hour the network between the hosts stood still three times, for 1 to 3 seconds, and no server was given up. The file's SHA-256 was right at the end.
+
+One of these servers alone can only read the model from its disk, again and again, for only half of it fits into its memory. There llama.cpp ran on the server itself, without a machine around it. With the same two threads it wrote 0.5 tokens a second in its first answer and 0.2 in its second, and with all eight of its processors 0.2 in both. What both printed is in [`results/big-model.txt`](results/big-model.txt).
+
+| gpt-oss-120b, 59.0 GiB | Tokens a second |
+|---|---|
+| One machine of 64 GiB on three servers of 32 GiB, two processors | 0.6, 0.8, 0.7, then **1.0, 1.0, 1.1** |
+| One server of 32 GiB that reads the model from its disk, two threads | 0.5, then 0.2 |
+| The same server, eight threads | 0.2, then 0.2 |
+
+Four tries came before that one, and three things changed. That day the network between boxd's hosts paused for one to three seconds about every twenty minutes. A home that waits 1.5 seconds for a silent server then gives up both of the others, so how long it waits can now be set with `VIRTAX_PORTAGE_PATIENCE` in the worker's environment, and here it was 8 seconds. Memory was lent by both servers in turn, a few GiB each, so every layer of the model lay on both of them and the model wrote 0.2 tokens a second. Now one lending server is full before the next one begins. With eight processors the model could not be used. They cross only together and seldom all wait at once, so they stayed at home and fetched the model page by page. Asking ahead for what the processors had needed on a server before was tried as well. It made the model slower and filled the home beyond its share, so it was taken out again.
+
+A token still takes about five crossings, and most of its time goes into the pages of the model's own working memory, which have to come along each time. No boxd machine can hold this model alone, so there is no run on one server with room for it to compare with.
 
 With only one server of 2,000 MiB, that machine is killed. A smaller machine lives there, but it reads the model from its disk again and again and writes 0.9 tokens a second.
 
@@ -298,6 +313,8 @@ The idea itself is older. [TidalScale](https://www.nextplatform.com/2017/10/25/d
 
 - **Writing all of its memory, again and again.** The home keeps a copy on its disk of every page that another server has, so that a lost server loses nothing. A page that is written on a lending server has to go into that copy, and its first write there after each crossing costs about 47 µs. The check program rewrites everything in a loop and now gets through 6 GiB in 45 seconds, where it got through 190 GiB before the copy. Programs that mostly read, like the database and the language model, pay little of this.
 - **Many processors.** All processors of a machine cross together, so it suffers when they work in different places.
+- **Speed over three servers.** The model of 59 GiB writes one token a second. Every token needs about five crossings, and the pages that the model itself writes for each token have to come along each time.
+- **A network that pauses.** A server that is silent for longer than the home waits is given up, and all that it had comes from the home's disk then. The wait is 1.5 seconds unless it is set longer, and the longer it is, the later a machine goes on after a server that is truly gone.
 - **Losing its home.** The machine ends with the server it was started on, as on any virtax server. It is the others that may die.
 - **Moving, saving and shrinking.** A machine that is spread can do none of these, and virtax refuses them. It can grow.
 - **An open network.** The servers prove to each other that they belong to one cluster, but what they say after that is not encrypted, as with a machine that virtax moves. So they need a private network.

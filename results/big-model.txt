@@ -1,0 +1,72 @@
+== gpt-oss-120b (MXFP4, 63,387,346,208 bytes) in one machine of 65536M with 2 processors, on three boxd machines of 32 GiB on three hosts, 31 December 2026: cluster/model.sh, llama.cpp with 2 threads
+     1 s  2 processors, 64307 MiB of memory
+     2 s  the model has 63387346208 bytes
+   303 s  22826 MiB loaded
+   612 s  31971 MiB loaded
+   921 s  38677 MiB loaded
+  1232 s  44944 MiB loaded
+  1545 s  51171 MiB loaded
+  1854 s  57351 MiB loaded
+  2103 s  the model is ready, 2854 MiB of memory are left
+  2103 s  Why does a ship float although steel is heavier than water?
+**Short answer:**  
+A ship floats because the *average* density of the whole ship (its steel hull plus the air‑filled volume inside it) is lower than the density of water. The water that the ship displaces weighs as much as the ship does, and that displaced water is heavier than the steel alone because the ship also contains a lot of air.
+
+---
+
+## 1.  What “heavier than water” really means  
+
+* **Density** (mass / volume) tells us whether a material will sink or float when it is a *solid block* placed in a fluid.  
+* Steel has a density of about **7 800 kg m⁻³**, while fresh water is **1 000 kg m⁻³**.  
+  → A solid block of steel is ~8 times heavier than the same volume of water, so it sinks.
+
+But a ship is **not** a solid block of steel. It is
+  2469 s  200 tokens, 0.6 a second
+  2469 s  How does a canal lock lift a boat? Explain it in a few sentences.
+A canal lock works like a giant bathtub that can be filled or emptied with water to raise or lower a boat.  
+1. The boat enters the lock chamber, and the gates behind it close.  
+2. To lift the boat, water is let in through a valve (or “paddle”) from the higher‑level canal above the lock. As the water level in the chamber rises, the boat is carried upward with it.  
+3. When the water reaches the level of the upper canal, the front gate opens and the boat can sail out at the higher elevation.  
+
+The reverse process—draining water from the chamber—lowers a boat to a lower canal level. The key idea is that the lock changes the water height inside a sealed chamber, and the boat simply floats with the water.
+  2694 s  165 tokens, 0.8 a second
+  2694 s  Write a short story about a boat that is carried over land.
+**The … ... (story) ...**
+  2724 s  11 tokens, 0.7 a second
+  2725 s  Why does a ship float although steel is heavier than water?
+**Short answer:**  
+A ship floats because the *average* density of the whole ship (its steel hull plus the air‑filled volume inside it) is lower than the density of water. The water that the ship displaces weighs as much as the ship does, and that displaced water is heavier than the steel alone because the ship also contains a lot of air.
+
+---
+
+## 1.  What “heavier than water” really means  
+
+* **Density** (mass / volume) tells us whether a material will sink or float when it is a *solid block* placed in a fluid.  
+* Steel has a density of about **7 800 kg m⁻³**, while fresh water is **1 000 kg m⁻³**.  
+  → A solid block of steel is ~8 times heavier than the same volume of water, so it sinks.
+
+But a ship is **not** a solid block of steel. It is
+  2927 s  200 tokens, 1.0 a second
+  2927 s  How does a canal lock lift a boat? Explain it in a few sentences.
+A canal lock works like a giant bathtub that can be filled or emptied with water to raise or lower a boat.  
+1. The boat enters the lock chamber, and the gates behind it close.  
+2. To lift the boat, water is let in through a valve (or “paddle”) from the higher‑level canal above the lock. As the water level in the chamber rises, the boat is carried upward with it.  
+3. When the water reaches the level of the upper canal, the front gate opens and the boat can sail out at the higher elevation.  
+
+The reverse process—draining water from the chamber—lowers a boat to a lower canal level. The key idea is that the lock changes the water height inside a sealed chamber, and the boat simply floats with the water.
+  3091 s  165 tokens, 1.0 a second
+  3091 s  Write a short story about a boat that is carried over land.
+**The … ... (story) ...**
+  3108 s  11 tokens, 1.1 a second
+  3666 s  done: the SHA-256 of the model is still the right one
+
+== the same model on one of these servers alone, in llama.cpp's server on the host itself, read from its disk: 40 tokens of the first question, twice, with 2 threads and with 8
+09:58:42      1 s  the model has 63387346208 bytes
+10:00:28    107 s  on the disk: 63387346208 bytes
+10:02:11    210 s  2 threads: ready
+10:03:47    306 s  2 threads, round 1: 40 tokens, 0.53 a second
+10:07:15    514 s  2 threads, round 2: 40 tokens, 0.21 a second
+10:08:26    585 s  8 threads: ready
+10:13:55    914 s  8 threads, round 1: 40 tokens, 0.19 a second
+10:18:55   1214 s  8 threads, round 2: 40 tokens, 0.18 a second
+10:18:56   1215 s  done
