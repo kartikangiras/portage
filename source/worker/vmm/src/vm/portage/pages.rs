@@ -1648,6 +1648,113 @@ impl Pages {
         .collect()
     }
 
+    /// For a test of this module: every page that `place` has too, and three numbers of each as it is here now, while
+    /// nothing writes into it: one that follows from all of it, its first eight bytes and its last.
+    pub fn proof(&self, place: Place) -> (Vec<u32>, Vec<[u64; 3]>) {
+        let table = lock(&self.table);
+        let Some(share) = table.share(place) else {
+            return Default::default();
+        };
+        let share = &table.shares[share];
+        let both = share.both.iter().chain(&share.sealed);
+        let mut pages: Vec<u32> = both.map(|both| both.page).collect();
+        pages.sort_unstable();
+        let sums = pages.iter().map(|page| self.sums(*page)).collect();
+        (pages, sums)
+    }
+
+    fn sums(&self, page: u32) -> [u64; 3] {
+        // SAFETY: a whole page that is here, of a mapping that lives as long as this, which nothing writes into now.
+        let words = unsafe { &*self.plain.page(page).cast::<[u64; PAGE / 8]>() };
+        let sum = words.iter().fold(0_u64, |sum, word| {
+            (sum.rotate_left(5) ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        });
+        [sum, words[0], words[PAGE / 8 - 1]]
+    }
+
+    /// For the same test: how many pages the host has for the machine's memory here that are not here as far as this
+    /// module knows, and the first of them. Whoever reaches for one of these is given what lies there, and nobody is asked.
+    pub fn strays(&self) -> (u64, Option<u32>) {
+        let table = lock(&self.table);
+        let (fd, end) = (self.file.as_raw_fd(), i64::from(self.total) * PAGE as i64);
+        let (mut strays, mut first, mut at) = (0, None, 0);
+        while at < end {
+            // SAFETY: lseek takes an open descriptor and plain numbers; nothing else reads this file from where it stands.
+            let data = unsafe { libc::lseek(fd, at, libc::SEEK_DATA) };
+            if data < 0 || data >= end {
+                break;
+            }
+            // SAFETY: as above.
+            let hole = unsafe { libc::lseek(fd, data, libc::SEEK_HOLE) };
+            let hole = if hole < 0 { end } else { hole.min(end) };
+            for page in (data / PAGE as i64) as u32..(hole / PAGE as i64) as u32 {
+                if !table.here(page) && !table.coming.contains(&page) {
+                    strays += 1;
+                    first = first.or(Some(page));
+                }
+            }
+            at = hole.max(data + PAGE as i64);
+        }
+        (strays, first)
+    }
+
+    /// What is not here as `place` said, with the processors that came from it, that it is there: how many pages were
+    /// compared, and a line for each of the first few that only one of the two has, or that are not the same.
+    pub fn disproved(&self, place: Place, pages: &[u32], sums: &[[u64; 3]]) -> (usize, Vec<String>) {
+        let table = lock(&self.table);
+        let Some(share) = table.share(place) else {
+            return (0, Vec::new());
+        };
+        let mine = &table.shares[share];
+        let about = |page: u32| {
+            let others = table.shares.iter();
+            let others = others.filter(|other| other.with != place && other.has(page));
+            let others: Vec<String> = others
+                .map(|other| format!("{}{}", other.with, if other.seals(page) { "s" } else { "" }))
+                .collect();
+            let at = page as usize;
+            format!(
+                "owner={} sealed={} also={others:?} stale={:?} broke={:?} kept={:?} went={:?} crossings={}",
+                table.owner[at],
+                mine.seals(page),
+                table.stale.get(at),
+                table.broke.get(at),
+                table.kept.get(at),
+                table.went.get(at),
+                table.crossings,
+            )
+        };
+        let there: HashMap<u32, [u64; 3]> = pages.iter().copied().zip(sums.iter().copied()).collect();
+        let here = mine.both.iter().chain(&mine.sealed).map(|both| both.page);
+        let mut here: Vec<u32> = here.collect();
+        here.sort_unstable();
+        let mut wrong = Vec::new();
+        for &page in &here {
+            match there.get(&page) {
+                None => wrong.push(format!("only-here page={page:#x} {}", about(page))),
+                Some(sums) if *sums != self.sums(page) => wrong.push(format!(
+                    "differs page={page:#x} here={:x?} there={sums:x?} {}",
+                    self.sums(page),
+                    about(page)
+                )),
+                Some(_) => {}
+            }
+        }
+        for &page in pages {
+            if !mine.has(page) {
+                let whose = table.owner.get(page as usize);
+                let is_here = table.here(page);
+                wrong.push(format!("only-there page={page:#x} owner={whose:?} here={is_here}"));
+            }
+        }
+        let all = wrong.len();
+        wrong.truncate(24);
+        if all > 0 {
+            wrong.insert(0, format!("wrong={all} of here={} there={}", here.len(), pages.len()));
+        }
+        (here.len(), wrong)
+    }
+
     /// The server `place` was lost, as far as its home knows: all that was its own is on the disk, and what is here of
     /// that is the disk's.
     pub fn lost(&self, place: Place) -> io::Result<()> {

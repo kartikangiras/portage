@@ -392,6 +392,13 @@ pub struct Side {
     pub running: Mutex<Vec<JoinHandle<()>>>,
 }
 
+/// Whether `VIRTAX_PORTAGE_PROVE` is set, as a test does it on all servers of a machine: with the processors goes a number
+/// for each page that the two servers both have, and where they come to, each of these pages is compared with it.
+fn proves() -> bool {
+    static PROVES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PROVES.get_or_init(|| std::env::var_os("VIRTAX_PORTAGE_PROVE").is_some())
+}
+
 /// The file `VIRTAX_PORTAGE_TRACE` names, for what each crossing was for and what it took.
 pub fn trace() -> Option<Mutex<std::fs::File>> {
     let path = std::env::var_os("VIRTAX_PORTAGE_TRACE")?;
@@ -1420,8 +1427,15 @@ impl Side {
             .time(read)
             .words(&changes.took)
             .words(&changed.pages)
-            .words(&changes.dropped)
-            .word(touches.len() as u32);
+            .words(&changes.dropped);
+        if proves() {
+            let (pages, sums) = self.pages.proof(line.with);
+            message.words(&pages);
+            for number in sums.iter().flatten() {
+                message.long(*number);
+            }
+        }
+        message.word(touches.len() as u32);
         for touch in &touches {
             message
                 .word(u32::from(touch.ports))
@@ -1499,6 +1513,24 @@ impl Side {
         self.pages
             .arrive(line.with, came)
             .map_err(|error| line.lost(error))?;
+        if proves() {
+            let (pages, sums) = &heard.proof;
+            let (compared, wrong) = self.pages.disproved(line.with, pages, sums);
+            let (strays, first) = self.pages.strays();
+            self.note(&format_args!(
+                "{read_at:.4} prove from={} pages={compared} wrong={} strays={strays}",
+                line.with,
+                wrong.len()
+            ));
+            if let Some(page) = first {
+                self.note(&format_args!("{read_at:.4} PROVE {} strays={strays} first={page:#x}", self.name()));
+                tracing::error!(strays, page, "the host has pages of the machine here that are not here");
+            }
+            for line in &wrong {
+                self.note(&format_args!("{read_at:.4} PROVE {} {line}", self.name()));
+                tracing::error!(%line, "a page on two servers is not the same on both");
+            }
+        }
         // From here on what the processors did there counts, whatever becomes of that server.
         if let Some(keeper) = &self.keeper {
             keeper.keep(own);
@@ -1680,6 +1712,7 @@ struct Arrived<'a> {
     took: Vec<u32>,
     changed: Vec<u32>,
     dropped: Vec<u32>,
+    proof: (Vec<u32>, Vec<[u64; 3]>),
     touches: Vec<Touch>,
     lines: Vec<u64>,
     carried: &'a [u8],
@@ -1692,6 +1725,17 @@ impl<'a> Arrived<'a> {
         let verdict = Verdict::heard(read.word()?);
         let (compared, began, clock_read) = (read.time()?, read.time()?, read.time()?);
         let (took, changed, dropped) = (read.words()?, read.words()?, read.words()?);
+        let proof = match proves() {
+            true => {
+                let pages = read.words()?;
+                let mut sums = Vec::with_capacity(pages.len());
+                for _ in &pages {
+                    sums.push([read.long()?, read.long()?, read.long()?]);
+                }
+                (pages, sums)
+            }
+            false => Default::default(),
+        };
         let touch = |read: &mut In<'a>| {
             Ok(Touch {
                 ports: read.word()? != 0,
@@ -1707,6 +1751,7 @@ impl<'a> Arrived<'a> {
             compared,
             began,
             read: clock_read,
+            proof,
             touches,
             lines: lines.collect::<anyhow::Result<_>>()?,
             carried: read.bytes()?,
