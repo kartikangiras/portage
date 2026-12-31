@@ -451,6 +451,12 @@ struct Stretch {
     offset: usize,
 }
 
+/// Whether `VIRTAX_PORTAGE_PROVE` is set, as a test does it: then it is noted what is done with the machine's first pages.
+fn noting() -> bool {
+    static NOTING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NOTING.get_or_init(|| std::env::var_os("VIRTAX_PORTAGE_PROVE").is_some())
+}
+
 /// Has the host lay the `size` bytes of a mapping from `at` on in single pages only, never many in one huge page. A host that
 /// knows no huge pages refuses, and lays single ones anyway.
 fn small(at: *mut libc::c_void, size: usize) {
@@ -589,6 +595,10 @@ pub struct Pages {
     seals: bool,
     began: Instant,
     table: Mutex<Table>,
+    /// Whether this server looked once for pages that the host has here and the table has not.
+    swept: std::sync::atomic::AtomicBool,
+    /// For a test: what was done with the machine's first pages here, the first few times.
+    story: Mutex<Vec<String>>,
 }
 
 const UFFD_API: u64 = 0xaa;
@@ -911,6 +921,8 @@ impl Pages {
             total,
             lend,
             plain,
+            swept: std::sync::atomic::AtomicBool::new(false),
+            story: Mutex::default(),
             file,
             stretches,
             faults: Mutex::new(Some(Arc::new(faults))),
@@ -1153,6 +1165,7 @@ impl Pages {
             return Ok(());
         }
         let chunk = page / PER_CHUNK;
+        self.notes("take", chunk * PER_CHUNK, PER_CHUNK as usize);
         if let Some(fd) = fd {
             order(
                 &fd,
@@ -1193,6 +1206,7 @@ impl Pages {
 
     /// Has `page`, this server's own, be here for whoever waits for it: nobody ever wrote into one that is not.
     pub fn make(&self, page: u32) -> io::Result<()> {
+        self.notes("make", page, 1);
         match self.copy(page, &[0; PAGE]) {
             // The host gives the pages of a chunk that is this server's alone by itself.
             Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {}
@@ -1220,7 +1234,10 @@ impl Pages {
                 Err(error) if error.raw_os_error() == Some(libc::EAGAIN) => {
                     copy[4].cast_signed().max(0).cast_unsigned()
                 }
-                Err(error) if error.raw_os_error() == Some(libc::EEXIST) => PAGE as u64,
+                Err(error) if error.raw_os_error() == Some(libc::EEXIST) => {
+                    self.notes("exists", page, 1);
+                    PAGE as u64
+                }
                 Err(error) => return Err(error),
             };
             left = &left[done as usize..];
@@ -1321,6 +1338,7 @@ impl Pages {
         let mut table = lock(&self.table);
         let table = &mut *table;
         let share = table.share(to).context("a stranger asks for pages")?;
+        self.notes("give", run.first, run.count() as usize);
         into.clear();
         for page in run.pages() {
             let whose = table.owner.get(page as usize);
@@ -1520,6 +1538,7 @@ impl Pages {
     /// Gives back to the host the `pages`, another place's, that are here no longer.
     pub fn forget(&self, pages: &[u32]) {
         for (from, count) in runs(&mut pages.to_vec()) {
+            self.notes("forget", from, count);
             // SAFETY: fallocate takes an open descriptor and plain numbers.
             let done = unsafe {
                 libc::fallocate(
@@ -1691,14 +1710,26 @@ impl Pages {
         [sum, words[0], words[PAGE / 8 - 1]]
     }
 
-    /// For the same test: how many pages the host has for the machine's memory here that are not here as far as this
-    /// module knows, and of the first few stretches of them where each begins, how long it is, whose its pages are, and
-    /// how many of them the host really has in memory and how many of those are empty. Whoever reaches for one of these
-    /// is given what lies there, and nobody is asked.
-    pub fn strays(&self) -> (u64, Vec<String>) {
-        let table = lock(&self.table);
+    /// For a test: notes what is done with pages among the machine's first, the first few times: `what`, from which page on,
+    /// to how many, when, and on which thread.
+    pub(super) fn notes(&self, what: &str, page: u32, count: usize) {
+        if page >= 4 * PER_CHUNK || !noting() {
+            return;
+        }
+        let mut story = lock(&self.story);
+        if story.len() < 160 {
+            let thread = std::thread::current();
+            let by = thread.name().unwrap_or("?");
+            let at = self.began.elapsed().as_secs_f64();
+            story.push(format!("{at:.3} {what} {page:#x}+{count} {by}"));
+        }
+    }
+
+    /// The stretches of pages that the host has for the machine's memory here and that are not here as far as this module
+    /// knows: where each begins and how long it is.
+    fn stray(&self, table: &Table) -> Vec<(u32, u32)> {
         let (fd, end) = (self.file.as_raw_fd(), i64::from(self.total) * PAGE as i64);
-        let (mut strays, mut found, mut at) = (0, Vec::<(u32, u32)>::new(), 0);
+        let (mut found, mut at) = (Vec::<(u32, u32)>::new(), 0);
         while at < end {
             // SAFETY: lseek takes an open descriptor and plain numbers; nothing else reads this file from where it stands.
             let data = unsafe { libc::lseek(fd, at, libc::SEEK_DATA) };
@@ -1710,7 +1741,6 @@ impl Pages {
             let hole = if hole < 0 { end } else { hole.min(end) };
             for page in (data / PAGE as i64) as u32..(hole / PAGE as i64) as u32 {
                 if !table.here(page) && !table.coming.contains(&page) {
-                    strays += 1;
                     match found.last_mut() {
                         Some((first, count)) if *first + *count == page => *count += 1,
                         _ => found.push((page, 1)),
@@ -1719,7 +1749,12 @@ impl Pages {
             }
             at = hole.max(data + PAGE as i64);
         }
-        let stretches = found.len();
+        found
+    }
+
+    /// Of the first few of these stretches: whose its pages are, what the host is told of its chunk, and how many of its
+    /// pages the host really has in memory and how many of those are empty.
+    fn told_of(&self, table: &Table, found: &[(u32, u32)]) -> Vec<String> {
         let told = found.iter().take(8).map(|&(first, count)| {
             let mut owners: Vec<Place> = (first..first + count).map(|page| table.owner[page as usize]).collect();
             owners.sort_unstable();
@@ -1739,10 +1774,61 @@ impl Pages {
             format!("{first:#x}+{count} owners={owners:?} told={told:?} in-memory={there} empty={empty}")
         });
         let mut told: Vec<String> = told.collect();
-        if stretches > told.len() {
-            told.push(format!("and {} more stretches", stretches - told.len()));
+        if found.len() > told.len() {
+            told.push(format!("and {} more stretches", found.len() - told.len()));
         }
-        (strays, told)
+        told
+    }
+
+    /// For the same test: how many pages the host has for the machine's memory here that are not here as far as this
+    /// module knows, and what is to be said of the first few stretches of them. Whoever reaches for one of these is given
+    /// what lies there, and nobody is asked.
+    pub fn strays(&self) -> (u64, Vec<String>) {
+        let table = lock(&self.table);
+        let found = self.stray(&table);
+        let strays = found.iter().map(|(_, count)| u64::from(*count)).sum();
+        (strays, self.told_of(&table, &found))
+    }
+
+    /// Gives back to the host every page that it has for the machine's memory here and that is not here as far as this
+    /// module knows, and has the host tell of whatever reaches for one from now on: the first time, and every time if
+    /// `each` time is asked for. A page that only the host knew of was never the machine's: whoever reached for it was
+    /// given it as it lay there, empty, and nobody was asked for the page that the machine has. How many these were, and
+    /// what is to be said of them and of how the first pages were used here.
+    pub fn sweeps(&self, each: bool) -> Option<(u64, String)> {
+        if self.swept.swap(true, std::sync::atomic::Ordering::SeqCst) && !each {
+            return None;
+        }
+        let (found, said) = {
+            let mut table = lock(&self.table);
+            let found = self.stray(&table);
+            let said = self.told_of(&table, &found).join("; ");
+            for &(first, count) in &found {
+                for chunk in first / PER_CHUNK..=(first + count - 1) / PER_CHUNK {
+                    if let Err(error) = self.watches(&mut table, chunk, MISSING) {
+                        tracing::error!(%error, chunk, "the host does not tell of what is missing in a chunk");
+                    }
+                }
+            }
+            (found, said)
+        };
+        let strays: u64 = found.iter().map(|(_, count)| u64::from(*count)).sum();
+        if strays == 0 {
+            return Some((0, String::new()));
+        }
+        let pages: Vec<u32> = found.iter().flat_map(|&(first, count)| first..first + count).collect();
+        self.forget(&pages);
+        let story = std::mem::take(&mut *lock(&self.story)).join(" | ");
+        Some((strays, format!("{said}; before that: {story}")))
+    }
+
+    /// For a test of that: lays the machine's first `count` pages here, empty, as if something had reached for them
+    /// before this server knew what is whose.
+    pub fn strews(&self, count: u32) {
+        for page in 0..count.min(self.total) {
+            // SAFETY: a byte of a page inside a mapping that lives as long as this; the host lays an empty page there.
+            let _ = unsafe { std::ptr::read_volatile(self.plain.page(page)) };
+        }
     }
 
     /// What is not here as `place` said, with the processors that came from it, that it is there: how many pages were
@@ -1957,6 +2043,9 @@ impl Pages {
         contents: &[u8],
         both: bool,
     ) -> anyhow::Result<()> {
+        if let Some(first) = pages.iter().min() {
+            self.notes("filled", *first, pages.len());
+        }
         let mut table = lock(&self.table);
         let table = &mut *table;
         let share = table.share(home).context("a stranger gives pages away")?;

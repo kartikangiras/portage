@@ -285,6 +285,9 @@ impl Pages {
 
     /// `pages`, which are shut, are the place `to`'s from now on, which has them, and here no longer.
     pub fn go(&self, to: Place, pages: &[u32]) {
+        if let Some(first) = pages.iter().min() {
+            self.notes("go", *first, pages.len());
+        }
         {
             let mut table = lock(&self.table);
             for page in pages {
@@ -448,6 +451,9 @@ impl Pages {
 
     /// `pages`, guests here of the place `of`, are this server's own from now on.
     pub fn adopt(&self, of: Place, pages: &[u32]) {
+        if let Some(first) = pages.iter().min() {
+            self.notes("adopt", *first, pages.len());
+        }
         let mut sealed = Vec::new();
         {
             let mut table = lock(&self.table);
@@ -472,6 +478,9 @@ impl Pages {
 
     /// `pages`, this server's until now, are the machine's home's own again.
     pub fn returned(&self, home: Place, pages: &[u32]) -> anyhow::Result<()> {
+        if let Some(first) = pages.iter().min() {
+            self.notes("returned", *first, pages.len());
+        }
         {
             let mut table = lock(&self.table);
             let table = &mut *table;

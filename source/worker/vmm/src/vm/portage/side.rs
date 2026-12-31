@@ -1513,6 +1513,11 @@ impl Side {
         self.pages
             .arrive(line.with, came)
             .map_err(|error| line.lost(error))?;
+        // What the host has of the machine here and nobody knows of goes back to it before the processors run here.
+        if let Some((strays, said)) = self.pages.sweeps(proves()).filter(|(strays, _)| *strays > 0) {
+            self.note(&format_args!("{read_at:.4} swept {} strays={strays} {said}", self.name()));
+            tracing::warn!(strays, %said, "the host had pages of the machine here that nobody knew of: it has them back");
+        }
         if proves() {
             let (pages, sums) = &heard.proof;
             let (compared, wrong) = self.pages.disproved(line.with, pages, sums);

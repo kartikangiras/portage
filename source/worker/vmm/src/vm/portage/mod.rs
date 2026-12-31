@@ -332,6 +332,13 @@ fn lay_as(
     lend: usize,
 ) -> anyhow::Result<Laid> {
     let pages = Arc::new(Pages::new(me, guest, room, places, lend)?);
+    // For a test: a server that lends has some of the machine's first pages before it knows what is whose.
+    let strewn = std::env::var("VIRTAX_PORTAGE_STRAYS").ok();
+    if me != HOME
+        && let Some(count) = strewn.and_then(|count| count.parse().ok())
+    {
+        pages.strews(count);
+    }
     let side = Arc::new(OnceLock::new());
     let stop = EventFd::new(EFD_NONBLOCK)?;
     let watch = {
@@ -394,6 +401,7 @@ fn watches(pages: &Pages, side: &Lying, stop: &EventFd) {
                 Some(side) => again(side, || side.serve(fault, waiting.len(), &mut stuck)),
                 // The machine is put together: all that it has so far is here.
                 None => {
+                    pages.notes("unplaced", fault.page, 1);
                     if pages.whose(fault.page) == NOBODY {
                         let _ = pages.take(fault.page, HOME);
                     }
