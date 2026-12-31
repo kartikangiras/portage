@@ -23,6 +23,9 @@ import time
 
 from servers import LOSSES, Machine, now, numbers, ready, tell
 
+# What this program ends with on a host whose KVM refuses to run the machine.
+REFUSED = 75
+
 
 def loses(machine, number, kind, away):
     """Loses the server for `away` seconds; when that was."""
@@ -31,6 +34,17 @@ def loses(machine, number, kind, away):
     time.sleep(away)
     machine.bring_back(number, kind)
     return at
+
+
+def not_started(machine):
+    """Says why the machine did not start. Where the host's KVM refuses to run it at all, that is no fault of the machine's:
+    the program ends then, and says so with REFUSED."""
+    why = machine.why()
+    if re.search("FailEntry|entry fail", "\n".join([why, *machine.lines("monitor.txt")]), re.IGNORECASE):
+        print(f"this host's KVM makes the machine, and refuses to run it: {why}")
+        sys.exit(REFUSED)
+    print(f"the machine does not start: {why}\nmore of it is in {machine.logs}")
+    return False
 
 
 def lends_again(machine, number, patience=60):
@@ -55,8 +69,7 @@ def lose(asked):
         began = said = time.time()
         while not (heard := [line for line in machine.lines("machine.txt") if line.startswith("check:")]):
             if machine.runs.poll() is not None or time.time() - began > 120:
-                print(f"the machine does not start: {machine.why()}\nmore of it is in {machine.logs}")
-                return False
+                return not_started(machine)
             time.sleep(0.2)
         machine.ask(10**6)
         while len(lost) < asked.times:
@@ -106,8 +119,7 @@ def ends(asked):
         began = time.time()
         while not machine.last("said") or not machine.said()["away_mib"]:
             if machine.runs.poll() is not None or time.time() - began > 120:
-                print(f"the machine does not start: {machine.why()}\nmore of it is in {machine.logs}")
-                return False
+                return not_started(machine)
             time.sleep(0.2)
         time.sleep(lot.random() * asked.between)
         number, kind = lot.randrange(2, asked.servers + 1), lot.choice(LOSSES)

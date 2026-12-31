@@ -22,7 +22,11 @@ notes() {
     done
     echo "::$kind title=$title::$note"
 }
-if [ $code != 0 ] || [ -n "${TELL:-}" ]; then
+if [ $code = 75 ]; then
+    # What tests/lose.py ends with where KVM refuses to run its machine: that server is left out, and the page says so.
+    echo "::notice title=$title::Left out: $(tail -n 1 <<< "$said") ($(lscpu | sed -n 's/^Model name: *//p'), Linux $(uname -r))"
+    code=0
+elif [ $code != 0 ] || [ -n "${TELL:-}" ]; then
     {
         echo "$(lscpu | sed -n 's/^Model name: *//p'), Linux $(uname -r)"
         grep -H . /sys/module/kvm_*/parameters/* 2> /dev/null | sed 's|.*/||' | paste -sd ' '
