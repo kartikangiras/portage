@@ -45,3 +45,12 @@ jobs:
       - name: What became of each
         if: always()
         run: column -s, -t tests/.built/last-run/losses.csv || true
+      - name: All of it, to look into
+        if: failure()
+        run: sudo sh -c 'cd tests/.built/last-run && tar czf /tmp/last-run.tgz --exclude=disk.img --exclude=assets --exclude="*.sock" .' && sudo chmod 644 /tmp/last-run.tgz
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: lost-servers-${{ matrix.part }}
+          path: /tmp/last-run.tgz
+          retention-days: 14

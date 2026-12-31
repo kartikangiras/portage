@@ -135,6 +135,22 @@ def plain(line):
     return re.sub(r"\x1b\[[\d;]*m", "", line).strip()
 
 
+def waits_for_memory():
+    """The kernel's own threads that wait in userfaultfd just now: for each, its name and where it waits. A processor of a
+    machine that needs a page waits in its own thread; what the kernel fetches for it meanwhile, so that the machine can do
+    something else, waits here. One that waits for long waits for a page that nobody brings."""
+    found = []
+    for stack in pathlib.Path("/proc").glob("[0-9]*/stack"):
+        try:
+            calls = [line.split()[-1].split("+")[0] for line in stack.read_text().splitlines()]
+            if "handle_userfault" in calls and not (stack.parent / "exe").exists():
+                name = (stack.parent / "comm").read_text().strip()
+                found.append(f"{name} " + " < ".join(calls[:8]))
+        except OSError:
+            pass
+    return found
+
+
 def threads(pid):
     """What each thread of a program does just now: how much it runs, where in the kernel it waits, and in which functions of
     the program, if there is gdb to say so."""
@@ -246,8 +262,20 @@ class Machine:
                     print(f"  the program {pid} is just ending: {error}")
             names = ("monitor.txt", "trace-1") if number == 1 else (f"lender-{number}.txt", f"trace-{number}")
             for name in names:
-                for line in self.lines(name)[-5:]:
-                    print(f"  {name}: {plain(line)[:260]}")
+                # What the home says once a second of where the machine lies is long, and the last of it is enough.
+                lines = [plain(line) for line in self.lines(name)]
+                said = [line for line in lines if "several servers wide=" in line]
+                for line in [line for line in lines if "several servers wide=" not in line][-12:]:
+                    print(f"  {name}: {line[:260]}")
+                for line in said[-1:]:
+                    print(f"  {name}: {line[:1200]}")
+        if (self.logs / "machine.txt").exists():
+            for line in self.lines("machine.txt")[-3:]:
+                print(f"  machine.txt: {plain(line)[:200]}")
+            print(f"  machine.txt was written to {time.time() - (self.logs / 'machine.txt').stat().st_mtime:.0f} s ago")
+        waits = waits_for_memory()
+        print(f"\n{len(waits)} of the kernel's own threads wait for memory of a machine that its monitor has to give them"
+              + "".join(f"\n  {one}" for one in waits[:4]))
 
     def cable(self, number, plugged):
         ip("-n", self.servers[number - 1].name, "link", "set", "cable", "up" if plugged else "down")
