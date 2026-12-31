@@ -67,15 +67,28 @@ static void fill(uint64_t *at, uint64_t words, uint64_t seed)
         at[i] = value;
 }
 
-/* How many bytes at `at` lie in numbers that are not those that follow from `seed`; they are told, and counted. */
+/* How many bytes at `at` lie in numbers that are not those that follow from `seed`; they are told, and counted. It is told
+ * too where they lie, and what they are instead: what the round before left there, the next one's, or nothing at all. */
 static uint64_t wrong(const uint64_t *at, uint64_t words, uint64_t seed, const char *what, uint64_t which)
 {
-    uint64_t value = mix(seed + 1), bytes = 0;
+    uint64_t value = mix(seed + 1), bytes = 0, first = 0, last = 0;
     for (uint64_t i = 0; i < words; i++, value += 0x9e3779b97f4a7c15ull)
-        bytes += at[i] != value ? 8 : 0;
+        if (at[i] != value) {
+            first = bytes ? first : i;
+            last = i;
+            bytes += 8;
+        }
     if (bytes) {
+        uint64_t was = mix(seed - (1ull << 32) + 1), next = mix(seed + (1ull << 32) + 1), before = 0, after = 0, none = 0;
+        for (uint64_t i = 0; i < words; i++, was += 0x9e3779b97f4a7c15ull, next += 0x9e3779b97f4a7c15ull) {
+            before += at[i] == was;
+            after += at[i] == next;
+            none += at[i] == 0;
+        }
         ADD(wrong, bytes);
-        printf("check: WRONG: %s %lu, in %lu bytes\n", what, which, bytes);
+        printf("check: WRONG: %s %lu, in %lu bytes, numbers %lu to %lu of %lu: %lu are the round before's, %lu the next one's, "
+               "%lu are 0\n",
+               what, which, bytes, first, last, words, before, after, none);
     }
     return bytes;
 }
