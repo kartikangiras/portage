@@ -1692,11 +1692,13 @@ impl Pages {
     }
 
     /// For the same test: how many pages the host has for the machine's memory here that are not here as far as this
-    /// module knows, and the first of them. Whoever reaches for one of these is given what lies there, and nobody is asked.
-    pub fn strays(&self) -> (u64, Option<u32>) {
+    /// module knows, and of the first few stretches of them where each begins, how long it is, whose its pages are, and
+    /// how many of them the host really has in memory and how many of those are empty. Whoever reaches for one of these
+    /// is given what lies there, and nobody is asked.
+    pub fn strays(&self) -> (u64, Vec<String>) {
         let table = lock(&self.table);
         let (fd, end) = (self.file.as_raw_fd(), i64::from(self.total) * PAGE as i64);
-        let (mut strays, mut first, mut at) = (0, None, 0);
+        let (mut strays, mut found, mut at) = (0, Vec::<(u32, u32)>::new(), 0);
         while at < end {
             // SAFETY: lseek takes an open descriptor and plain numbers; nothing else reads this file from where it stands.
             let data = unsafe { libc::lseek(fd, at, libc::SEEK_DATA) };
@@ -1709,12 +1711,38 @@ impl Pages {
             for page in (data / PAGE as i64) as u32..(hole / PAGE as i64) as u32 {
                 if !table.here(page) && !table.coming.contains(&page) {
                     strays += 1;
-                    first = first.or(Some(page));
+                    match found.last_mut() {
+                        Some((first, count)) if *first + *count == page => *count += 1,
+                        _ => found.push((page, 1)),
+                    }
                 }
             }
             at = hole.max(data + PAGE as i64);
         }
-        (strays, first)
+        let stretches = found.len();
+        let told = found.iter().take(8).map(|&(first, count)| {
+            let mut owners: Vec<Place> = (first..first + count).map(|page| table.owner[page as usize]).collect();
+            owners.sort_unstable();
+            owners.dedup();
+            let mut held = vec![0_u8; count as usize];
+            // SAFETY: mincore is told of whole pages of a mapping that lives as long as this, and of a byte for each.
+            let known = unsafe { libc::mincore(self.plain.page(first).cast(), count as usize * PAGE, held.as_mut_ptr()) };
+            let held = (first..).zip(&held).filter(|(_, held)| known == 0 && **held & 1 != 0);
+            let (mut there, mut empty) = (0, 0);
+            for (page, _) in held {
+                there += 1;
+                // SAFETY: a whole page that the host has in memory, of a mapping that lives as long as this.
+                let words = unsafe { &*self.plain.page(page).cast::<[u64; PAGE / 8]>() };
+                empty += u32::from(words.iter().all(|word| *word == 0));
+            }
+            let told = table.told.get((first / PER_CHUNK) as usize);
+            format!("{first:#x}+{count} owners={owners:?} told={told:?} in-memory={there} empty={empty}")
+        });
+        let mut told: Vec<String> = told.collect();
+        if stretches > told.len() {
+            told.push(format!("and {} more stretches", stretches - told.len()));
+        }
+        (strays, told)
     }
 
     /// What is not here as `place` said, with the processors that came from it, that it is there: how many pages were

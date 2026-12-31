@@ -1516,15 +1516,16 @@ impl Side {
         if proves() {
             let (pages, sums) = &heard.proof;
             let (compared, wrong) = self.pages.disproved(line.with, pages, sums);
-            let (strays, first) = self.pages.strays();
+            let (strays, where_) = self.pages.strays();
             self.note(&format_args!(
                 "{read_at:.4} prove from={} pages={compared} wrong={} strays={strays}",
                 line.with,
                 wrong.len()
             ));
-            if let Some(page) = first {
-                self.note(&format_args!("{read_at:.4} PROVE {} strays={strays} first={page:#x}", self.name()));
-                tracing::error!(strays, page, "the host has pages of the machine here that are not here");
+            if strays > 0 {
+                let where_ = where_.join("; ");
+                self.note(&format_args!("{read_at:.4} PROVE {} strays={strays} {where_}", self.name()));
+                tracing::error!(strays, %where_, "the host has pages of the machine here that are not here");
             }
             for line in &wrong {
                 self.note(&format_args!("{read_at:.4} PROVE {} {line}", self.name()));
