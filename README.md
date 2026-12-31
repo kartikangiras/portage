@@ -319,6 +319,7 @@ The idea itself is older. [TidalScale](https://www.nextplatform.com/2017/10/25/d
 - **Moving, saving and shrinking.** A machine that is spread can do none of these, and virtax refuses them. It can grow.
 - **An open network.** The servers prove to each other that they belong to one cluster, but what they say after that is not encrypted, as with a machine that virtax moves. So they need a private network.
 - **Other processors.** It runs on x86-64 only. virtax itself also runs on arm64.
+- **Some virtual servers with Intel's processors.** Some of GitHub's test servers are Azure machines with a Xeon 8573C, 4 of 20 in one run. Their KVM runs a machine that has a server to itself, and refuses one that is spread as soon as its first processor is entered. Why is not found yet. The public tests find that out first, leave such a server out and say so. All real runs here were on AMD.
 - **Two machines at once.** A worker gives a machine that it spreads all the memory it has left, so it takes no other one beside it.
 
 ## Licence
