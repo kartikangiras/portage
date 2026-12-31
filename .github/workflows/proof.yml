@@ -114,6 +114,52 @@ jobs:
           path: /tmp/last-run.tgz
           retention-days: 14
 
+  three:
+    name: Three servers that hold it only together
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: built
+          path: tests/.built
+      - name: This server
+        run: |
+          chmod +x tests/.built/{virtax-vmm,portage-try,check}
+          lscpu | grep -E '^(Model name|CPU\(s\)|Virtualization)'; uname -r; free -h | head -2; ls -l /dev/kvm
+      - name: Whether it can run virtual machines
+        id: server
+        run: sudo python3 tests/servers.py | grep "^runs_machines=" | tee -a "$GITHUB_OUTPUT"
+      - name: It cannot
+        if: steps.server.outputs.runs_machines == 'no'
+        run: |
+          echo "::notice title=Three servers, part ${{ matrix.part }} of 10::Left out: KVM on this server of GitHub's makes virtual machines, and refuses to run them ($(lscpu | sed -n 's/^Model name: *//p'))."
+      - name: One that no two of its three servers could hold, for three minutes
+        if: steps.server.outputs.runs_machines == 'yes'
+        run: .github/say.sh "Three servers, part ${{ matrix.part }} of 10" sudo tests/run.py --servers 3 --machine 2700 --fill 2500 --server 1300 --home 920 --seconds 180
+      - name: Which server this was, and what it found
+        if: always() && steps.server.outputs.runs_machines == 'yes'
+        run: |
+          echo "::notice title=Three servers, part ${{ matrix.part }} of 10::$(lscpu | sed -n 's/^Model name: *//p'), Linux $(uname -r):$(grep -E '^  (memory|wrong) ' said.txt | tr -s ' ' | paste -sd ';')"
+      - name: What was written down
+        if: failure()
+        run: sudo sh -c 'tail -n 40 tests/.built/last-run/*.txt'
+      - name: All of it, to look into
+        if: failure()
+        run: sudo sh -c 'cd tests/.built/last-run && tar czf /tmp/last-run.tgz --exclude=disk.img --exclude=assets --exclude="*.sock" .' && sudo chmod 644 /tmp/last-run.tgz
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: three-servers-${{ matrix.part }}
+          path: /tmp/last-run.tgz
+          retention-days: 14
+
   losses:
     name: 250 lost servers
     needs: build
@@ -175,7 +221,7 @@ jobs:
 
   offer:
     name: Let tests/get.sh have it
-    needs: [orders, machine, losses]
+    needs: [orders, machine, three, losses]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
