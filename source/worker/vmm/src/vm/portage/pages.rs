@@ -451,6 +451,13 @@ struct Stretch {
     offset: usize,
 }
 
+/// Has the host lay the `size` bytes of a mapping from `at` on in single pages only, never many in one huge page. A host that
+/// knows no huge pages refuses, and lays single ones anyway.
+fn small(at: *mut libc::c_void, size: usize) {
+    // SAFETY: madvise is told of a mapping that lives longer than the call, and touches none of its memory.
+    let _ = unsafe { libc::madvise(at, size, libc::MADV_NOHUGEPAGE) };
+}
+
 /// A mapping of its own, unmapped as it goes.
 struct Area {
     at: *mut u8,
@@ -486,6 +493,10 @@ impl Area {
             at: at.cast(),
             size,
         })
+    }
+
+    fn small(&self) {
+        small(self.at.cast(), self.size);
     }
 
     fn page(&self, page: u32) -> *mut u8 {
@@ -879,6 +890,14 @@ impl Pages {
         for (place, room) in places.iter().chain(&[(me, room)]) {
             rooms[usize::from(*place)] = whole_chunks(*room);
         }
+        // Each page of the machine has to be the host's by itself. Where the host lays many into one large piece of its
+        // own, a page that is not here comes with its neighbour, empty, and nobody is asked for it; and one that is given
+        // back stays, emptied. That holds for both ways into this memory, the machine's and this module's.
+        let plain = Area::new(size, Some(&file)).context("cannot map the machine's memory")?;
+        plain.small();
+        for stretch in &stretches {
+            small(stretch.host as *mut libc::c_void, stretch.size);
+        }
         let (faults, seals) = watch(&stretches)?;
         let told = if seals { MISSING | WRITES } else { MISSING };
         let shares = places.iter().map(|(with, _)| Share::new(*with, size));
@@ -891,7 +910,7 @@ impl Pages {
             me,
             total,
             lend,
-            plain: Area::new(size, Some(&file)).context("cannot map the machine's memory")?,
+            plain,
             file,
             stretches,
             faults: Mutex::new(Some(Arc::new(faults))),
