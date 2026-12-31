@@ -150,12 +150,13 @@ jobs:
           echo "pages=$(sed -n 's/.*\[\(.*\)\].*/\1/p' $at 2> /dev/null || echo none)" | tee -a "$GITHUB_OUTPUT"
       - name: One that no two of its three servers could hold, for three minutes
         if: steps.server.outputs.runs_machines == 'yes'
-        # On the last five the servers compare, at every crossing, every page that two of them both have.
-        run: .github/say.sh "Three servers, part ${{ matrix.part }} of 20" sudo ${{ matrix.part > 15 && 'VIRTAX_PORTAGE_PROVE=1' || '' }} tests/run.py --servers 3 --machine 2700 --fill 2500 --server 1300 --home 920 --seconds 180
+        # On the last five the servers compare, at every crossing, every page that two of them both have. On four, each
+        # server that lends starts with 3000 empty pages of the machine that nobody knows of, and has to give them back.
+        run: .github/say.sh "Three servers, part ${{ matrix.part }} of 20" sudo ${{ matrix.part > 15 && 'VIRTAX_PORTAGE_PROVE=1' || '' }} ${{ matrix.part > 13 && matrix.part < 18 && 'VIRTAX_PORTAGE_STRAYS=3000' || '' }} tests/run.py --servers 3 --machine 2700 --fill 2500 --server 1300 --home 920 --seconds 180
       - name: Which server this was, and what it found
         if: always() && steps.server.outputs.runs_machines == 'yes'
         run: |
-          echo "::notice title=Three servers, part ${{ matrix.part }} of 20::$(lscpu | sed -n 's/^Model name: *//p'), Linux $(uname -r), huge pages for shared memory ${{ steps.huge.outputs.pages }}:$(grep -E '^  (memory|wrong|compared) ' said.txt | tr -s ' ' | paste -sd ';')"
+          echo "::notice title=Three servers, part ${{ matrix.part }} of 20::$(lscpu | sed -n 's/^Model name: *//p'), Linux $(uname -r), huge pages for shared memory ${{ steps.huge.outputs.pages }}:$(grep -E '^  (memory|wrong|compared|swept) ' said.txt | cut -c1-900 | tr -s ' ' | paste -sd ';')"
       - name: What was written down
         if: failure()
         run: sudo sh -c 'tail -n 40 tests/.built/last-run/*.txt'

@@ -434,6 +434,9 @@ def tell(machine, end, told):
     # Where VIRTAX_PORTAGE_PROVE is set, the servers compared, each time the processors crossed, every page that both had.
     said = [line for number in range(1, len(machine.lent) + 2) for line in machine.lines(f"trace-{number}")]
     compared, unlike = sum(" prove from=" in line for line in said), [line for line in said if " PROVE " in line]
+    # A server gives back to its host what that had of the machine there without anybody knowing, and says so.
+    for line in [line for line in said if " swept " in line][:4]:
+        print(f"  swept      {line.split(' swept ', 1)[1][:1800]}")
     if compared:
         found = "all the same" if not unlike else "NOT all the same, or not all where they belong:"
         print(f"  compared   {compared} times every page that two of its servers both have: {found}")
