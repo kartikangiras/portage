@@ -309,6 +309,8 @@ Everything in this repository was made during the hackathon, from 27 December 20
 
 The idea itself is older. [TidalScale](https://www.nextplatform.com/2017/10/25/dream-software-shared-memory-clusters/) sold it, on a hypervisor of its own that ran on the bare servers. [GiantVM](https://giantvm.github.io) does it with QEMU and [changes to KVM](https://lwn.net/Articles/1076634/). [FragVisor](https://doi.org/10.1145/3552326.3587452) lends processors and memory between servers that run its own Linux. All three need their own hypervisor or their own kernel on every server. This one is an ordinary process on an ordinary Linux, inside a platform that already moves machines, serves their disks and connects them.
 
+Two other entries of this hackathon, [Cup of Sugar](https://github.com/Marc-Dvci/cup-of-sugar) and [Astride](https://github.com/mohamedwael201193/astride), put the processors of one machine on several servers at once, so it has more processors than its server. Portage is the other half. It gives a machine more memory than its server has, and the processors go to where the memory is. As far as I know, no other entry does that.
+
 ## What it cannot do yet
 
 - **Writing all of its memory, again and again.** The home keeps a copy on its disk of every page that another server has, so that a lost server loses nothing. A page that is written on a lending server has to go into that copy, and its first write there after each crossing costs about 47 µs. The check program rewrites everything in a loop and now gets through 6 GiB in 45 seconds, where it got through 190 GiB before the copy. Programs that mostly read, like the database and the language model, pay little of this.
