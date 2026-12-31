@@ -18,6 +18,7 @@ It is for the machine that has outgrown its server on a day when no bigger one i
 | A language model of 59 GiB on three servers of 32 GiB | **1.0 to 1.1 tokens a second** once it is warm, 0.2 to 0.5 on one such server alone, which reads it from its disk |
 | A machine that writes all of its memory and checks every byte | 660 GiB read back in 7 minutes, **0 wrong bytes**, before the home kept a copy ([less now](#what-it-cannot-do-yet)) |
 | A lending server that is lost at a random moment, 1,000 times | **0 wrong bytes**, 0 broken connections |
+| The same in public, on [GitHub's servers](https://github.com/kartikangiras/portage/actions/workflows/proof.yml), with every change | 4,250 servers lost and 696 GiB checked in the last run, **0 wrong bytes** |
 | Every order in which things can happen to a page, on two servers and on three | 34.1 million states walked through, 23 of 23 planted mistakes found |
 | virtax's own tests of its machine monitor | all 326 pass with the change |
 
@@ -95,19 +96,19 @@ A machine trusts its hardware completely. If one byte of its memory is old, if i
 
 ## How well it is built
 
-The new code is a module of its own in virtax's monitor, with 8,100 lines and 2,500 lines of tests, and a smaller one in the worker, with 340 and 140. 63 of virtax's own files gain about 1,000 lines, where something has to ask the two. A machine that fits its server runs as before: all 326 of virtax's own tests of the monitor pass, on real KVM, and so do the 1,097 of the worker and the 362 of the installer.
+The new code is a module of its own in virtax's monitor, with 8,400 lines and 2,500 lines of tests, and a smaller one in the worker, with 340 and 140. 63 of virtax's own files gain about 1,000 lines, where something has to ask the two. A machine that fits its server runs as before: all 326 of virtax's own tests of the monitor pass, on real KVM, and so do the 1,097 of the worker and the 362 of the installer.
 
 | File in [`worker/vmm/src/vm/portage`](source/worker/vmm/src/vm/portage) | Lines | What it is for |
 |---|---|---|
-| [`pages.rs`](source/worker/vmm/src/vm/portage/pages.rs) | 1,938 | Which server has a page, and what goes along at a crossing |
-| [`busy.rs`](source/worker/vmm/src/vm/portage/pages/busy.rs) | 518 | Which pages the machine uses, and which can change places |
-| [`side.rs`](source/worker/vmm/src/vm/portage/side.rs) | 1,756 | The crossing, as each side goes through it, and a server that is lost in the middle of it |
+| [`pages.rs`](source/worker/vmm/src/vm/portage/pages.rs) | 2,179 | Which server has a page, and what goes along at a crossing |
+| [`busy.rs`](source/worker/vmm/src/vm/portage/pages/busy.rs) | 527 | Which pages the machine uses, and which can change places |
+| [`side.rs`](source/worker/vmm/src/vm/portage/side.rs) | 1,807 | The crossing, as each side goes through it, and a server that is lost in the middle of it |
 | [`home.rs`](source/worker/vmm/src/vm/portage/home.rs) | 754 | What the home does beside: it finds the others, gives one up and takes it back |
 | [`lend.rs`](source/worker/vmm/src/vm/portage/lend.rs) | 571 | The server that lends |
 | [`link.rs`](source/worker/vmm/src/vm/portage/link.rs) | 534 | What the servers say to each other |
 | [`served.rs`](source/worker/vmm/src/vm/portage/served.rs) | 484 | virtax's volumes as the disk of such a machine |
 | [`keeper.rs`](source/worker/vmm/src/vm/portage/keeper.rs) | 406 | The copy, on the home's disk, of what the others have |
-| [`mod.rs`](source/worker/vmm/src/vm/portage/mod.rs) | 423 | Where the parts come together |
+| [`mod.rs`](source/worker/vmm/src/vm/portage/mod.rs) | 431 | Where the parts come together |
 | [`carried.rs`](source/worker/vmm/src/vm/portage/carried.rs) | 369 | Processors, interrupt controllers and clocks |
 | [`hunger.rs`](source/worker/vmm/src/vm/portage/hunger.rs) | 324 | When the processors go, and when they stay |
 | [`proof.rs`](source/worker/vmm/src/proof.rs), beside it | 126 | How two servers prove that they are of one cluster |
@@ -146,6 +147,10 @@ Real runs are checked the same way. A program inside the machine fills its memor
 | Another clock, in emulation | Server 2's clock ran 1.5% slower, with a volume of the storage server as the disk | 0 wrong bytes in 322 crossings |
 
 The first three ran again on the 29th: 0 wrong bytes. The lost servers are of the 30th. What the programs printed is in [`results`](results), and the runs of the 30th come there with the last ones.
+
+**In public, with every change.** GitHub's servers build each commit and run it on machines that are not mine: one machine on three servers that no two of them could hold, on 20 hosts, and a server lost 250 times, on 20 more. [The run of 1 January](https://github.com/kartikangiras/portage/actions/runs/53033703771) checked 696 GiB of memory on the 16 hosts that took part, with 0 wrong bytes, and lost 4,250 servers on 17, with 0 wrong bytes. The hosts that are missing are of the kind that [refuses such a machine](#what-it-cannot-do-yet), and each run says which they were.
+
+These tests found a fault that my own servers never showed. About one run in six read zeros where it had written numbers. GitHub's hosts were the only place where it happened, so the servers were made to compare, at every crossing, each page that two of them both had. That showed it: every server that lends had the machine's first 2,048 pages lying empty in its memory before the machine ever came, and its table said that they lay at home. A server now looks for such pages when the processors first come to it, and gives them back before they run. A test plants 3,000 of them on purpose and has to end without a wrong byte. Who puts them there on GitHub's hosts is [not found yet](#what-it-cannot-do-yet). [The design page](docs/design.md#what-is-checked-and-how) has the details.
 
 ## Results
 
@@ -321,7 +326,9 @@ Two other entries of this hackathon, [Cup of Sugar](https://github.com/Marc-Dvci
 - **Moving, saving and shrinking.** A machine that is spread can do none of these, and virtax refuses them. It can grow.
 - **An open network.** The servers prove to each other that they belong to one cluster, but what they say after that is not encrypted, as with a machine that virtax moves. So they need a private network.
 - **Other processors.** It runs on x86-64 only. virtax itself also runs on arm64.
-- **Some virtual servers with Intel's processors.** Some of GitHub's test servers are Azure machines with a Xeon 8573C, 4 of 20 in one run. Their KVM runs a machine that has a server to itself, and refuses one that is spread as soon as its first processor is entered. Why is not found yet. The public tests find that out first, leave such a server out and say so. All real runs here were on AMD.
+- **Some virtual servers with Intel's processors.** Some of GitHub's test servers are virtual machines with a Xeon 8573C, 6973P-C or 8370C, 4 of 20 in the last run. Their KVM runs a machine that has a server to itself, and refuses one that is spread as soon as its first processor is entered. Why is not found yet. The public tests find that out first, leave such a server out and say so. All real runs here were on AMD.
+- **Pages that nobody put there.** On GitHub's hosts every lending server holds the machine's first 8 MiB as empty pages before the machine arrives. Portage's own record of that memory shows nothing that it did there, and my servers never have them, not even with GitHub's kernel. A server gives such pages back before the processors run. Where they come from is open.
+- **Two things seen before that, and not explained.** On GitHub's hosts a machine twice did not come to its end, and once a server that had been lost 15 times was not taken back within a minute. The run since the pages are given back showed neither, and my servers never did. Whether those pages were the cause is not known.
 - **Two machines at once.** A worker gives a machine that it spreads all the memory it has left, so it takes no other one beside it.
 
 ## Licence
