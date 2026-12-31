@@ -262,8 +262,6 @@ impl Laid {
             took: Mutex::default(),
             needed: Mutex::default(),
             needs: Condvar::new(),
-            ahead: Mutex::default(),
-            aheads: Condvar::new(),
             counts: Counts::default(),
             trace: side::trace(),
             endings: machine.endings,
@@ -290,7 +288,6 @@ impl Laid {
         }
         spawn("portage-leave", &side, |side| side.leaves())?;
         spawn("portage-tend", &side, |side| side.tends())?;
-        spawn("portage-ahead", &side, |side| side.goes_ahead())?;
         spawn("portage-call", &side, move |side| {
             calls(side, &wakers);
             Ok(())
@@ -597,7 +594,7 @@ fn say(
     let lent = lent.collect::<Vec<_>>().join(",");
     let away: u32 = pages.lent.iter().map(|(_, held)| held).sum();
     let line = format!(
-        "{{\"s\":{:.1},\"at\":\"{}\",\"server\":{place},\"of_the_time_home\":{here:.2},\"crossings\":{crossings},\"home_mib\":{},\"away_mib\":{},\"disk_mib\":{},\"machine_mib\":{},\"most_mib\":{},\"lent\":[{lent}],\"pages_on_both\":{},\"sealed\":{},\"brought\":{},\"given\":{},\"sent_kib\":{},\"called\":{},\"touched\":{},\"crossing_ms\":{:.2},\"kept_mib\":{},\"lost\":{lost},\"back\":{back},\"filled_mib\":{},\"came_home\":{},\"settled\":{},\"from_disk\":{},\"ahead\":{}",
+        "{{\"s\":{:.1},\"at\":\"{}\",\"server\":{place},\"of_the_time_home\":{here:.2},\"crossings\":{crossings},\"home_mib\":{},\"away_mib\":{},\"disk_mib\":{},\"machine_mib\":{},\"most_mib\":{},\"lent\":[{lent}],\"pages_on_both\":{},\"sealed\":{},\"brought\":{},\"given\":{},\"sent_kib\":{},\"called\":{},\"touched\":{},\"crossing_ms\":{:.2},\"kept_mib\":{},\"lost\":{lost},\"back\":{back},\"filled_mib\":{},\"came_home\":{},\"settled\":{},\"from_disk\":{}",
         at - began,
         if place == HOME { "home" } else { "away" },
         mib(pages.home),
@@ -620,7 +617,6 @@ fn say(
         count(&counts.home),
         count(&counts.settled),
         count(&counts.read),
-        count(&counts.ahead),
     );
     if let Some((path, parts)) = into
         && let Ok(mut file) = std::fs::OpenOptions::new()
