@@ -57,6 +57,7 @@ extern "C" fn replaced(_signal: libc::c_int) {
 
 /// Lends to one machine after another, each at most `most` bytes, what a server that knows `key` asks for at `at`.
 pub fn lend(at: SocketAddr, most: u64, key: Key) -> anyhow::Result<()> {
+    super::gives_memory_back();
     let listener = TcpListener::bind(at).with_context(|| format!("cannot listen at {at}"))?;
     // SAFETY: the handler touches nothing but two atomics.
     unsafe { libc::signal(libc::SIGUSR1, replaced as *const () as libc::sighandler_t) };

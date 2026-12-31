@@ -69,10 +69,26 @@ struct Offer {
 /// is told to look for work all the while.
 pub fn borrows(memory: u64, most: u64, fittings: &mut Fittings) -> anyhow::Result<()> {
     spreads(memory, most, fittings)?;
+    if fittings.wide.is_some() {
+        gives_memory_back();
+    }
     if fittings.wide.is_some() && carried::halts_stay_behind() {
         never_halts(&mut fittings.boot)?;
     }
     Ok(())
+}
+
+/// Pages on their way between servers pass through this program's own memory, hundreds at a time and on many threads. The C
+/// library keeps for each thread the most that it ever needed at once, and that adds up to hundreds of megabytes that
+/// nothing uses, on a server whose memory is counted. Told so, it gives what is large back to the kernel as soon as it is
+/// free, and has two pools for the rest.
+pub fn gives_memory_back() {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: mallopt only sets parameters of the allocator.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 << 10);
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
 }
 
 fn never_halts(boot: &mut Boot) -> anyhow::Result<()> {
