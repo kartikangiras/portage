@@ -1799,22 +1799,20 @@ impl Pages {
         if self.swept.swap(true, std::sync::atomic::Ordering::SeqCst) && !each {
             return None;
         }
-        let (found, said) = {
-            let mut table = lock(&self.table);
-            let found = self.stray(&table);
-            let said = self.told_of(&table, &found).join("; ");
-            for &(first, count) in &found {
-                for chunk in first / PER_CHUNK..=(first + count - 1) / PER_CHUNK {
-                    if let Err(error) = self.watches(&mut table, chunk, MISSING) {
-                        tracing::error!(%error, chunk, "the host does not tell of what is missing in a chunk");
-                    }
-                }
-            }
-            (found, said)
-        };
+        // The table is held until they are gone: none of them may come to be somebody's meanwhile.
+        let mut table = lock(&self.table);
+        let found = self.stray(&table);
         let strays: u64 = found.iter().map(|(_, count)| u64::from(*count)).sum();
         if strays == 0 {
             return Some((0, String::new()));
+        }
+        let said = self.told_of(&table, &found).join("; ");
+        for &(first, count) in &found {
+            for chunk in first / PER_CHUNK..=(first + count - 1) / PER_CHUNK {
+                if let Err(error) = self.watches(&mut table, chunk, MISSING) {
+                    tracing::error!(%error, chunk, "the host does not tell of what is missing in a chunk");
+                }
+            }
         }
         let pages: Vec<u32> = found.iter().flat_map(|&(first, count)| first..first + count).collect();
         self.forget(&pages);
