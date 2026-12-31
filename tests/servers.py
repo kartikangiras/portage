@@ -5,6 +5,7 @@ own. A cable (a veth pair) joins each server that lends to the machine's home, a
 do between hosts. Everything this makes is taken away again at the end; what the programs said stays in .built/last-run/.
 """
 
+import collections
 import contextlib
 import ctypes
 import fcntl
@@ -436,7 +437,8 @@ def tell(machine, end, told):
     if compared:
         found = "all the same" if not unlike else "NOT all the same, or not all where they belong:"
         print(f"  compared   {compared} times every page that two of its servers both have: {found}")
-        print("".join(f"    {line[:400]}\n" for line in unlike[:12]), end="")
+        kinds = collections.Counter(line.split(maxsplit=1)[1] for line in unlike)
+        print("".join(f"    {times} times: {kind[:400]}\n" for kind, times in kinds.most_common(12)), end="")
     return bad == 0 and broken == 0 and not unlike
 
 

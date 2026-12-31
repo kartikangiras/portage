@@ -140,6 +140,14 @@ jobs:
         if: steps.server.outputs.runs_machines == 'no'
         run: |
           echo "::notice title=Three servers, part ${{ matrix.part }} of 10::Left out: KVM on this server of GitHub's makes virtual machines, and refuses to run them ($(lscpu | sed -n 's/^Model name: *//p'))."
+      - name: Huge pages for shared memory, on every other one
+        id: huge
+        # Linux can lay memory like a machine's in pieces of 2 MiB. Portage needs every page by itself and says so; here the
+        # host is told to lay such pieces wherever it may, which is the most that Portage's word has to hold against.
+        run: |
+          at=/sys/kernel/mm/transparent_hugepage/shmem_enabled
+          if [ ${{ matrix.part }} = $((${{ matrix.part }} / 2 * 2)) ] && [ -e $at ]; then echo always | sudo tee $at > /dev/null; fi
+          echo "pages=$(sed -n 's/.*\[\(.*\)\].*/\1/p' $at 2> /dev/null || echo none)" | tee -a "$GITHUB_OUTPUT"
       - name: One that no two of its three servers could hold, for three minutes
         if: steps.server.outputs.runs_machines == 'yes'
         # On half of them the servers compare, at every crossing, every page that two of them both have.
@@ -147,7 +155,7 @@ jobs:
       - name: Which server this was, and what it found
         if: always() && steps.server.outputs.runs_machines == 'yes'
         run: |
-          echo "::notice title=Three servers, part ${{ matrix.part }} of 10::$(lscpu | sed -n 's/^Model name: *//p'), Linux $(uname -r):$(grep -E '^  (memory|wrong|compared) ' said.txt | tr -s ' ' | paste -sd ';')"
+          echo "::notice title=Three servers, part ${{ matrix.part }} of 10::$(lscpu | sed -n 's/^Model name: *//p'), Linux $(uname -r), huge pages for shared memory ${{ steps.huge.outputs.pages }}:$(grep -E '^  (memory|wrong|compared) ' said.txt | tr -s ' ' | paste -sd ';')"
       - name: What was written down
         if: failure()
         run: sudo sh -c 'tail -n 40 tests/.built/last-run/*.txt'
