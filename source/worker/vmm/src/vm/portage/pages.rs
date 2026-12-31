@@ -638,9 +638,10 @@ impl Table {
     /// Who takes the chunk of `page`, which is nobody's, as this server, the home, sees it: itself, or else a lending server,
     /// as long as they have well enough room; then as long as they have any; and else the disk. Not `but`. Of the lending
     /// servers it is the one that has what lies beside the chunk, for what is used together shall lie together, and else the
-    /// one with the most room left.
+    /// one that has the most of the machine already: one is full before the next begins, and what a program goes through in
+    /// a row lies on few of them.
     fn takes(&self, page: u32, but: Place) -> Option<Place> {
-        let left = |place: Place| self.room[usize::from(place)] - self.held[usize::from(place)];
+        let has = |place: Place| self.held[usize::from(place)];
         let first = page / PER_CHUNK * PER_CHUNK;
         let beside = [first.checked_sub(1), first.checked_add(PER_CHUNK)];
         let beside = beside.map(|page| self.owner.get(page? as usize).copied());
@@ -651,7 +652,7 @@ impl Table {
             let lends = lends.filter(|with| *with != DISK && self.fits(*with, well));
             match self.fits(self.me, well) {
                 true => Some(self.me),
-                false => lends.max_by_key(|with| (beside.contains(&Some(*with)), left(*with))),
+                false => lends.max_by_key(|with| (beside.contains(&Some(*with)), has(*with))),
             }
         };
         let disk = || others.clone().find(|with| *with == DISK);
@@ -2798,12 +2799,13 @@ mod tests {
             }
             took
         };
-        // What lies side by side goes to one server, from either side.
+        // One server that lends is filled before the next begins, whatever lies where; and what lies side by side goes to
+        // one server, from either side.
         let (one, other) = (LENDS, LENDS + 1);
         assert_eq!(takes(&mut (0..7)), [HOME; 7]);
         assert_eq!(takes(&mut (7..9)), [other; 2]);
-        assert_eq!(takes(&mut (20..22).rev()), [one; 2]);
-        assert_eq!(takes(&mut [9, 19].into_iter()), [other, one]);
+        assert_eq!(takes(&mut (20..22).rev()), [other, one]);
+        assert_eq!(takes(&mut [9, 19].into_iter()), [one; 2]);
         // Nobody has room to spare any more, and then nobody has any.
         assert_eq!(takes(&mut (10..13)), [HOME, other, one]);
         assert_eq!(takes(&mut (13..15)), [DISK; 2]);
