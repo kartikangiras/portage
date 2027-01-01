@@ -215,17 +215,8 @@ The machine mch_b42f72800f31b1cc47fa has 2 processors and 33.5 GiB of memory.
   3256 s  done: 6204945 transactions of two clients that never lost their connection, 0 failed, 6 audits, 0 of them wrong</pre></div>
 </section>
 
-<section class="wrap">
-  <h2>The hackathon judges three things</h2>
-  <ul class="three asks">
-    <li><h3><a href="#does">1. What it does with virtax</a></h3><p>virtax itself starts, grows and watches a machine that is bigger than any of its servers. One line in the cluster file turns that on.</p></li>
-    <li><h3><a href="#hard">2. How hard the problem is</a></h3><p>The processors of a running machine change servers many times a second, and it must not notice. Any server but its own may vanish.</p></li>
-    <li><h3><a href="#built">3. How well it is built</a></h3><p>One module with its own tests, a program that walks through every order of events, and thousands of lost servers, some of them in public.</p></li>
-  </ul>
-</section>
-
 <section class="wrap chapter" id="does">
-  <p class="of"><b>1 of 3</b> What it does with virtax</p>
+  <p class="of"><b>What it does with virtax</b></p>
   <h2>virtax runs a machine that no server can hold</h2>
   <p class="big">virtax puts a machine on one server. With Portage a worker lends memory to another, and virtax itself starts, grows and watches a machine that is bigger than either. Nothing else in the cluster changes.</p>
 </section>
@@ -274,7 +265,7 @@ Virtax 0.1.24-two-servers.4 is up!
 </section>
 
 <section class="wrap chapter" id="hard">
-  <p class="of"><b>2 of 3</b> How hard the problem is</p>
+  <p class="of"><b>How hard the problem is</b></p>
   <h2>Its processors change servers, and it must not notice</h2>
   <p class="big">A machine trusts its hardware completely. One old byte, one lost interrupt or a clock that steps back, and it crashes, or its data is wrong and nothing says so. Here its processors change servers up to a few dozen times a second, and a server may be gone at any moment.</p>
 </section>
@@ -340,7 +331,7 @@ Virtax 0.1.24-two-servers.4 is up!
 </section>
 
 <section class="wrap chapter" id="built">
-  <p class="of"><b>3 of 3</b> How well it is built</p>
+  <p class="of"><b>How well it is built</b></p>
   <h2>A thousand lost servers, and not one wrong byte</h2>
   <p class="big">It is one module of 8,500 lines in virtax's machine monitor, with 2,600 lines of tests of its own. The tests take servers away thousands of times and check every byte, a program walks through every order of events, and all of virtax's own tests still pass.</p>
 </section>
