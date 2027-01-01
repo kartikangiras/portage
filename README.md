@@ -2,11 +2,13 @@
 
 **A virtual machine bigger than its server.** Portage lets one [virtax](https://github.com/boxd-sh/virtax) machine live on several servers and use the memory of all of them. It can grow onto another server while it runs, and when that server dies, it goes on. One line in the cluster file turns it on, and `vx` starts such a machine like any other. Linux, KVM and the system inside the machine stay as they are.
 
+![The memory of two servers as squares, and below them the transactions a second of one PostgreSQL. It fills server 1, is given more memory as it runs, and grows onto server 2 until it holds 191 million accounts. Then server 2 is switched off: what it had shows on the disk of server 1, and the transactions go on. The server comes back and has its part again. At the end it says 6,204,945 transactions, 6 audits balance, 0 failed, 0 restarts.](docs/media/bank.gif)
+
+This is one PostgreSQL that was started once, on two [boxd](https://boxd.sh) machines on 1 January. It opens a bank with 60 million accounts in a machine of 12 GiB, and two clients begin to move money. When no memory is left, `vx machine resize` makes it a machine of 33.5 GiB. Its server has 31.4, so it grows onto a second one while the clients go on, until it holds 191 million accounts. Then boxd switches the second server off, with 4.2 GiB of the database on it. The database goes on, because the first server's disk has every page that was over there, up to the last moment. Two minutes later the server is started again and takes its part back. At the end there are 6,204,945 transactions, two connections that never broke, and six audits of all accounts in which the books balanced. ([More on this run](#a-server-that-is-switched-off))
+
 In a portage, people carry a boat over land to the next water. Here the processors are carried from server to server, to where the memory is that they work on.
 
-![The memory of two servers as squares. PostgreSQL loads 197 million accounts: server 1 fills up, and the database grows on into server 2. Then it works for an hour. Below, a strip says on which server the machine's processors were. At the end it says 6,169,068 transactions, 16 audits, nothing wrong.](docs/media/books.gif)
-
-It is for the machine that has outgrown its server on a day when no bigger one is free. Here it is a database. PostgreSQL holds 197 million accounts in memory, 31.5 GiB of them, and the larger of the two servers has 31.4 GiB in all. It worked on both for an hour. After every three minutes of transactions an audit read all of the accounts, and the books balanced every time.
+It is for the machine that has outgrown its server on a day when no bigger one is free. In the longest run here, PostgreSQL held 197 million accounts in memory, 31.5 GiB of them, and the larger of the two servers has 31.4 GiB in all. It worked on both for an hour. After every three minutes of transactions an audit read all of the accounts, and the books balanced every time.
 
 | Measured on boxd machines, 28 December 2026 to 1 January 2027 | |
 |---|---|
@@ -159,6 +161,8 @@ These tests found a fault that my own servers never showed. About one run in six
 ### A database
 
 PostgreSQL 17 runs from its official image in one machine of 33.5 GiB with two processors, and all of its data is in memory. [`postgres.sh`](cluster/postgres.sh) loads 197 million accounts, 31.5 GiB, in 11 minutes, and then runs PostgreSQL's own benchmark, pgbench, for an hour. Each transaction moves money: it changes an account, a teller and a branch, and notes that in a history, which brought the data to 31.8 GiB by the end. The accounts are picked at random from all of the memory, so this is a hard case too.
+
+![The memory of two servers as squares. PostgreSQL loads 197 million accounts: server 1 fills up, and the database grows on into server 2. Then it works for an hour. Below, a strip says on which server the machine's processors were. At the end it says 6,169,068 transactions, 16 audits, nothing wrong.](docs/media/books.gif)
 
 An audit is one query over everything. What all accounts hold has to be what all tellers hold, what all branches hold, and what the history adds up to. One wrong or lost byte in a balance would show, and one in any other place would break the checksum that each page has. After the hour, PostgreSQL's own tools went through every page and through the index once more.
 
