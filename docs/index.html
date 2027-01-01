@@ -83,6 +83,8 @@ h1 mark{display:inline-block;background:var(--fire);color:var(--ink);padding:.06
 .cutplay{display:flex;align-items:center;gap:18px;padding-top:14px}
 .cutplay button{font:inherit;border:0;cursor:pointer;background:var(--ink);color:#fff;padding:9px 0;width:104px;text-align:center;font-weight:500}
 .cutplay button:hover{background:var(--fire);color:var(--ink)}
+.shot{display:block;width:100%;height:auto;border:1px solid var(--rule)}
+.shots{max-width:1100px}
 .fig{padding-top:clamp(30px,4vw,60px)}
 .keys{display:flex;flex-wrap:wrap;gap:6px 26px;list-style:none;padding-bottom:16px}
 .keys li{display:flex;align-items:center;gap:9px}
@@ -181,6 +183,29 @@ tbody th{font-weight:600;width:24%}
   </ul>
 </section>
 
+<section>
+  <div class="wrap pair">
+    <h2>In the machines' own words</h2>
+    <div><p>The recording above is drawn from what the run itself wrote down. These are lines from its three logs, in the order in which they came: what was typed, what the bank inside the machine printed, and what virtax&#x27;s machine monitor wrote down. The whole of it is in the repository&#x27;s results.</p></div>
+  </div>
+  <div class="term" tabindex="0" role="region" aria-label="Lines from the logs of the recording above"><pre><b>$ vx machine create dsk_dac5fb2206f40533314d --name bankc --cpus 2 --memory 12288M --most-memory 34304M ...</b>
+   208 s  the bank opens with 60000000 accounts, 9818 MiB in memory
+   402 s  65000000 accounts, 10689 MiB: no memory is left for more, so new accounts wait
+<b>$ vx machine resize mch_b42f72800f31b1cc47fa --memory 34304M</b>
+The machine mch_b42f72800f31b1cc47fa has 2 processors and 33.5 GiB of memory.
+   404 s  the machine has 14139 MiB of memory now: new accounts are opened again
+  1203 s  191000000 accounts, 31445 MiB: no memory is left for more, so new accounts wait
+  2285 s  audit 3: the books balance at -4589185 after 5363091 transactions; 191000000 accounts read in 144 s
+<b>$ boxd machine stop port-c</b>
+<em>15:03:20.017  a server that lent to a machine is gone: the machine goes on without it server=2 error="the other server is gone: failed to fill whole buffer" there=false took_ms=57.1758400183171</em>
+  2487 s  audit 4: the books balance at -3675369 after 5588208 transactions; 191000000 accounts read in 161 s
+<b>$ boxd machine start port-c</b>
+15:05:51.664  a server lends to the machine at=10.35.215.110:7404 place=2 answers_us=195 away_mib=5888 kept=true
+15:09:46.270  a server has what lay on the disk of the machine server=2 mib=4262 seconds=124.94155336497352
+  3256 s  Blocks scanned: 4047881, bad checksums: 0
+  3256 s  done: 6204945 transactions of two clients that never lost their connection, 0 failed, 6 audits, 0 of them wrong</pre></div>
+</section>
+
 <section class="wrap">
   <h2>What virtax gets from it</h2>
   <ul class="three">
@@ -234,6 +259,10 @@ tbody th{font-weight:600;width:24%}
   <figure class="wrap fig">
     <svg id="after" role="img" aria-label="How long the machines stood still at each loss: most went on within a fifth of a second or after about 1.7 seconds."></svg>
     <figcaption class="note">How long a machine stood still at each of the losses that it noticed: from the moment the server went to the moment the machine went on without it. A server whose program is killed is missed at once. One that is frozen, cut off or switched off says nothing, and is given up after a second and a half of silence.</figcaption>
+  </figure>
+  <figure class="wrap fig shots">
+    <a href="https://github.com/kartikangiras/portage/actions/runs/53033703771"><img class="shot" src="media/github-run.jpg" width="1264" height="832" loading="lazy" alt="GitHub&#x27;s page of the test run of 31 December: its status is Success, and every job has a green mark: build and test, every order of events, 20 jobs of 250 lost servers, 20 jobs of three servers, and a machine bigger than its server."></a>
+    <figcaption class="note">A screenshot of GitHub's own page for the public test run of 31 December, which anyone can <a href="https://github.com/kartikangiras/portage/actions/runs/53033703771">open</a>. The servers are GitHub's, and each of them is made into two or three for the test.</figcaption>
   </figure>
 </section>
 
@@ -309,7 +338,7 @@ Virtax 0.1.24-two-servers.4 is up!
 
 <section class="wrap">
   <h2>What it cannot do yet</h2>
-  <ul class="not"><li><h3>Survive the loss of its own server</h3><p>The machine ends with the server that it was started on, as on any virtax server. Those that lend to it may die.</p></li><li><h3>Move, be saved, or shrink</h3><p>A machine that is spread can do none of these. virtax refuses them with a reason, and the machine runs on.</p></li><li><h3>Wait out a long pause of the network</h3><p>A server that is silent for longer than 1.5 seconds is given up, unless that time is set longer. All that it had comes from the disk then, which is slower.</p></li><li><h3>Cross an open network</h3><p>The servers prove to each other that they are of one cluster, but what they say after that is not encrypted. They need a private network.</p></li></ul>
+  <ul class="not"><li><h3>Survive the loss of its own server</h3><p>The machine ends with the server that it was started on, as on any virtax server. Those that lend to it may die.</p></li><li><h3>Move, be saved, or shrink</h3><p>A machine that is spread can do none of these. virtax refuses them with a reason, and the machine runs on.</p></li></ul>
 </section>
 
 
@@ -323,7 +352,11 @@ cd portage/tests
 sudo ./watch.py</pre>
     <p style="margin-top:16px"><a href="https://github.com/kartikangiras/portage#try-it">What it needs, and what else there is to run</a></p>
   </div>
-</div></div>
+</div>
+<figure class="wrap shots" style="padding-top:clamp(30px,4vw,56px)">
+  <img class="shot" style="border:0" src="media/watch.gif" width="1280" height="808" loading="lazy" alt="A terminal with the demo&#x27;s live view: squares for the memory on server 1, on its disk and on server 2, where the processors are, how much was checked, and a line for each thing that happened. Server 2 is killed, and the machine goes on.">
+  <figcaption style="padding-top:12px;font-size:15px">The demo&#x27;s own screen, as a terminal showed it on 30 December: the machine grows onto server 2, server 2 is killed, and it is brought back.</figcaption>
+</figure></div>
 <footer class="wrap foot">
   <p>All numbers and recordings on this page are from the runs in <a href="https://github.com/kartikangiras/portage/tree/main/results">results</a>, where it does not say that something is a drawing. boxd's machines are virtual themselves, so all of this ran in virtualization within virtualization. The speeds compare one way of running a machine with another, and are no benchmark of virtax or boxd.</p>
 </footer>
