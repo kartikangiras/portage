@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Portage for virtax: a machine bigger than its server</title>
+<meta name="description" content="One virtax machine that lives on several servers and has the memory of all of them. It grows onto another server while it runs, and goes on when that server dies.">
+<meta property="og:title" content="A machine bigger than its server">
+<meta property="og:description" content="Portage lets one virtax machine live on several servers. It grows onto another one while it runs, and goes on when that one dies.">
+<meta property="og:image" content="https://kartikangiras.github.io/portage/media/card.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 1h9v14H1z'/%3E%3Cpath fill='%23ff4a1f' d='M12 1h3v14h-3z'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face{font-family:'Instrument Sans';src:url(fonts/instrument-sans.woff2) format('woff2');font-weight:400 700;font-display:swap}
+:root{color-scheme:light;--ink:#0d0d0f;--soft:#62626a;--rule:#dcdce1;--room:#ececef;--fire:#ff4a1f;--deep:#c9310c;--third:#7a5cff;--gut:max(5vw,20px)}
+*{box-sizing:border-box;min-width:0}
+html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
+body{margin:0;background:#fff;color:var(--ink);font:17.5px/1.56 'Instrument Sans',system-ui,-apple-system,'Segoe UI',sans-serif;font-variant-numeric:tabular-nums;overflow-x:clip}
+h1,h2,h3,p,figure,ol,ul,dl,dd,table{margin:0;padding:0}
+h1,h2{font-weight:500;letter-spacing:-.035em;line-height:1.02;text-wrap:balance}
+h1{font-size:clamp(44px,8.2vw,124px);line-height:.94;letter-spacing:-.05em;margin-left:-.045em}
+h2{font-size:clamp(30px,3.7vw,52px)}
+h3{font-size:1.16em;font-weight:600;letter-spacing:-.012em;line-height:1.3}
+a{color:inherit;text-decoration-color:var(--fire);text-decoration-thickness:2px;text-underline-offset:4px}
+a:hover{color:var(--deep)}
+:focus-visible{outline:3px solid var(--fire);outline-offset:3px}
+code,pre{font-family:ui-monospace,'SF Mono',SFMono-Regular,Menlo,Consolas,monospace;font-size:.88em;letter-spacing:0}
+.wrap{max-width:1440px;margin-inline:auto;padding-inline:var(--gut)}
+.soft{color:var(--soft)}
+section{padding-top:clamp(84px,11vw,176px)}
+.pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.18fr);gap:20px clamp(28px,6vw,104px)}
+.pair p+p{margin-top:1em}
+.pair p{max-width:62ch}
+.note{color:var(--soft);font-size:15px;line-height:1.5;padding-top:14px;max-width:88ch}
+canvas,svg{display:block;width:100%}
+@media(max-width:860px){.pair{grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+
+.top{padding-top:clamp(28px,4vw,56px)}
+.top .pair{padding-top:clamp(24px,3.4vw,48px);align-items:start}
+.top .big{font-size:clamp(21px,2vw,29px);line-height:1.34;letter-spacing:-.014em;max-width:32ch}
+.go{list-style:none;display:flex;flex-wrap:wrap;gap:8px 28px;margin-top:22px}
+
+.replay{padding-top:clamp(40px,5vw,76px)}
+.says{display:flex;justify-content:space-between;align-items:baseline;gap:24px;font-size:clamp(21px,2.5vw,36px);letter-spacing:-.024em;line-height:1.16;min-height:2.4em}
+.says b{font-weight:500}
+.says span{flex:none}
+.play{display:flex;align-items:flex-start;gap:18px;padding-top:12px}
+.play button,.jump button,.ways button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+.play>button{background:var(--ink);color:#fff;padding:9px 0;width:104px;text-align:center;font-weight:500;flex:none}
+.play>button:hover{background:var(--fire);color:var(--ink)}
+.jump{display:flex;flex-wrap:wrap;gap:6px 24px;list-style:none}
+.jump button{border-bottom:2px solid var(--rule);line-height:1.5}
+.jump button:hover,.jump button.now{border-color:var(--fire)}
+.replay input{appearance:none;-webkit-appearance:none;display:block;width:100%;height:28px;margin:0;background:none;cursor:ew-resize}
+.replay input::-webkit-slider-runnable-track{height:2px;background:var(--ink)}
+.replay input::-moz-range-track{height:2px;background:var(--ink)}
+.replay input::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:12px;height:28px;margin-top:-13px;background:var(--fire);border:0;border-radius:0}
+.replay input::-moz-range-thumb{width:12px;height:28px;background:var(--fire);border:0;border-radius:0}
+.tally{display:grid;grid-template-columns:repeat(5,minmax(0,auto));justify-content:space-between;gap:18px 28px;padding-top:26px}
+.tally dt{color:var(--soft);font-size:15px}
+.tally dd{font-size:clamp(24px,2.7vw,40px);letter-spacing:-.035em;line-height:1.15}
+.tally div{display:flex;flex-direction:column-reverse}
+@media(max-width:700px){.tally{grid-template-columns:repeat(2,minmax(0,1fr))}.says{min-height:4.8em}}
+
+.three{list-style:none;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px clamp(28px,4.4vw,72px);padding-top:clamp(30px,4vw,56px)}
+.three li{border-top:3px solid var(--ink);padding-top:16px}
+.three li:nth-child(2){border-color:var(--fire)}
+.three h3{font-size:clamp(21px,1.9vw,27px);letter-spacing:-.02em;font-weight:500;line-height:1.18;padding-bottom:10px}
+@media(max-width:860px){.three{grid-template-columns:minmax(0,1fr)}}
+
+.fig{padding-top:clamp(30px,4vw,60px)}
+.keys{display:flex;flex-wrap:wrap;gap:6px 26px;list-style:none;padding-bottom:16px}
+.keys li{display:flex;align-items:center;gap:9px}
+.keys i{width:14px;height:14px;flex:none}
+.tip{min-height:3em}
+
+.walk{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.18fr);gap:24px clamp(28px,6vw,104px);padding-top:clamp(30px,4vw,56px)}
+.ways{list-style:none;border-top:1px solid var(--rule);max-height:620px;overflow:auto;overscroll-behavior:contain}
+.ways button{display:block;width:100%;padding:11px 14px 11px 0;border-bottom:1px solid var(--rule);line-height:1.36}
+.ways button:hover{color:var(--deep)}
+.ways button[aria-pressed=true]{background:var(--fire);color:var(--ink);padding-left:14px}
+.steps{position:relative;list-style:none;align-self:start;padding-left:30px;margin-left:7px;border-left:3px solid var(--ink)}
+.steps li{position:relative;padding-block:5px}
+.steps li::before{content:'';position:absolute;left:-38px;top:12px;width:13px;height:13px;background:var(--ink)}
+.steps li.dies{font-weight:600;color:var(--deep)}
+.steps li.dies::before{background:var(--fire)}
+.steps li.wrong{padding-top:14px;font-size:1.16em;font-weight:600;letter-spacing:-.012em;line-height:1.3}
+.steps li.wrong::before{top:22px;background:var(--fire);transform:rotate(45deg)}
+@media(max-width:860px){.walk{grid-template-columns:minmax(0,1fr)}.ways{max-height:330px}}
+
+.bars{display:grid;gap:34px clamp(28px,6vw,104px);grid-template-columns:repeat(2,minmax(0,1fr));padding-top:clamp(30px,4vw,56px)}
+.bars h3{padding-bottom:18px}
+.bars h3 span{display:block;font-weight:400;color:var(--soft);font-size:.86em}
+.bar{padding-bottom:18px}
+.bar p{display:flex;justify-content:space-between;gap:16px;align-items:baseline;line-height:1.35;padding-bottom:6px}
+.bar b{flex:none;font-weight:500;font-size:1.5em;letter-spacing:-.03em;line-height:1;white-space:nowrap}
+.bar i{display:block;height:34px;background:var(--ink)}
+.bar.two i{background:var(--fire)}
+.bar.disk i{background:#a9a9b1}
+@media(max-width:860px){.bars{grid-template-columns:minmax(0,1fr)}}
+
+.term{margin-top:clamp(30px,4vw,56px);background:var(--ink);color:#d3d3d8;overflow-x:auto}
+.term pre{margin:0;padding:clamp(24px,3vw,44px) var(--gut);max-width:1440px;margin-inline:auto;font-size:14.5px;line-height:1.66}
+.term b{color:#fff;font-weight:600}
+.term em{color:#ff7a57;font-style:normal}
+
+table{width:100%;border-collapse:collapse;margin-top:clamp(26px,3vw,44px)}
+th,td{text-align:left;vertical-align:baseline;font-weight:400;padding:14px 28px 14px 0;border-bottom:1px solid var(--rule)}
+thead th{color:var(--soft);font-size:15px;padding-block:0 10px}
+tbody th{font-weight:600;width:24%}
+@media(max-width:700px){thead{display:none}table,tbody,tr,th,td{display:block;width:auto!important}tr{border-top:1px solid var(--rule);padding-block:12px}th,td{border:0;padding:0}}
+
+.not{list-style:none;columns:2;column-gap:clamp(28px,6vw,104px);padding-top:clamp(26px,3vw,44px)}
+.not li{break-inside:avoid;padding-bottom:24px;max-width:62ch}
+.not h3{padding-bottom:2px}
+@media(max-width:860px){.not{columns:1}}
+
+.try{margin-top:clamp(96px,12vw,190px);background:var(--fire);padding-block:clamp(48px,6vw,96px)}
+.try h2{font-size:clamp(40px,6vw,92px);line-height:.95;letter-spacing:-.048em}
+.try a{text-decoration-color:currentColor}
+.try a:hover{color:#fff}
+.try pre{margin:22px 0 0;background:var(--ink);color:#fff;padding:20px 22px;overflow-x:auto;font-size:14.5px;line-height:1.7}
+.foot{padding-block:30px 60px;color:var(--soft);font-size:15px}
+.foot p{max-width:92ch}
+.foot p+p{margin-top:8px}
+</style>
+</head>
+<body>
+
+<header class="wrap top">
+  <h1>A machine bigger than its server</h1>
+  <div class="pair">
+    <p class="big">Portage lets one <a href="https://github.com/boxd-sh/virtax">virtax</a> machine live on several servers and use the memory of all of them.</p>
+    <div>
+      <p>It grows onto another server while it runs. When that server dies, it goes on. Linux, KVM and the system in the machine stay as they are, and one line in virtax's cluster file turns it on.</p>
+      <ul class="go">
+        <li><a href="https://github.com/kartikangiras/portage">Code</a></li>
+        <li><a href="https://github.com/kartikangiras/portage/actions/workflows/proof.yml">Test run on GitHub</a></li>
+        <li><a href="#try">Try it on one Linux server</a></li>
+      </ul>
+    </div>
+  </div>
+</header>
+
+<section class="wrap replay" id="replay" style="padding-top:clamp(56px,7vw,110px)">
+  <figure>
+    <div class="says" aria-live="off"><b id="says"></b><span id="clock"></span></div>
+    <canvas id="bank" role="img" aria-label="A recording of one PostgreSQL database that fills its server&#x27;s memory, grows onto a second server, loses that server when it is switched off, and gets it back."></canvas>
+    <input id="at" type="range" min="0" step="1" value="0" aria-label="The moment of the recording">
+    <div class="play"><button id="play" type="button">Play</button><ul class="jump" id="jump"></ul></div>
+    <dl class="tally" id="tally"></dl>
+    <figcaption class="note">A recording of 54 minutes on two boxd machines, from 1 January 2027. A square is 128 MiB, and a bar is twenty seconds. Two clients moved money the whole time, each over one connection that stayed open. Server 2 was switched off by boxd, as a power cut would do it. While it took its part back it was silent once more for four seconds, which nobody had planned; the bank went on then, too.</figcaption>
+  </figure>
+</section>
+
+<section class="wrap">
+  <h2>What virtax gets from it</h2>
+  <ul class="three">
+    <li><h3>A machine may outgrow its server</h3><p>It starts where it fits. When it needs more, <code>vx machine resize</code> gives it more than its server has. It has the new memory seconds later, and nothing in it is started again.</p></li>
+    <li><h3>The servers it borrows from may die</h3><p>Its own server has on its disk what the others hold for it. The machine loses the last moments before the crash and does them again. Nobody outside can tell, because none of it had left the machine.</p></li>
+    <li><h3>Its memory sorts itself</h3><p>What it uses all the time comes to the server where it runs. What nobody has looked at for long moves out. It is no longer important which memory was touched first.</p></li>
+  </ul>
+</section>
+
+<section>
+  <div class="wrap pair">
+    <h2>The processors go to the memory</h2>
+    <div>
+      <p>All of the machine's processors run on one server at a time. When they need a page that lies elsewhere, it is brought to them. When waiting for pages takes longer than going there, they stop, cross over together and carry on: up to a few dozen times a second. What both servers need lies on both, and only the 64-byte lines that changed go along.</p>
+      <p>The machine's disk and network stay on server 1, so a packet that comes in calls the processors home. To the machine, a crossing is one instruction that took long. Its own kernel does not know.</p>
+    </div>
+  </div>
+  <figure class="wrap fig">
+    <svg id="close" role="img" aria-label="Six seconds in which the processors go to and fro between two servers, 15 times."></svg>
+    <figcaption class="note">Six seconds of a machine that checks its memory, writes to its disk and answers over the network, all at once. A block is a stay on one server and a line is a crossing. The word says what the processors left for.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <div class="wrap pair">
+    <h2>And what they use comes home</h2>
+    <div>
+      <p>Linux does not tell Portage which memory the machine uses. So it empties its own page tables, a piece at a time, and looks later what came back into them. A page of server 2 that is needed again and again then changes places with one of server 1 that nobody needed for long.</p>
+      <p>In the rehearsal for the recording above, the clients at one point began to use the newest accounts far more than the others, and these lay on server 2. In the first twenty seconds server 1 fetched 2.5 pages for each transaction. A minute later it was 0.3, and nobody had told the machine.</p>
+    </div>
+  </div>
+  <figure class="wrap fig">
+    <svg id="home" role="img" aria-label="Pages brought from server 2 for each transaction, falling from 2.5 to 0.3 within a minute and staying low."></svg>
+    <figcaption class="note">Pages that server 1 fetched from server 2 for each transaction, in steps of twenty seconds, from the first step in which it had to fetch for the busy accounts. This is from the rehearsal of 31 December; the recording above had no such part.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <div class="wrap pair">
+    <h2>A server may die at any moment</h2>
+    <div>
+      <p>The processors come home every two seconds at least. What they changed over there is then on server 1's disk, too, and only then does the machine's own disk write and its network send. If server 2 dies while they are there, they go on from where they last left home.</p>
+      <p>To see whether that holds, four machines lost a server 1,000 times at random moments, while they worked on their memory, their disk and their network and checked every byte. 0 bytes were wrong, and 0 connections broke. Where its processors were on the lost server, a machine went on within 0.03 seconds after that server&#x27;s program was killed, half of the time, and within 1.7 seconds after one that only fell silent.</p>
+    </div>
+  </div>
+  <figure class="wrap fig">
+    <ul class="keys" id="lostkeys"></ul>
+    <canvas id="lost" role="img" aria-label="1,000 squares, one for each time that a machine lost a server."></canvas>
+    <figcaption class="note tip" id="losttip">Each square is a lost server, from a run on 1 January with the code as it is. Point at one to see what became of it. <a href="https://github.com/kartikangiras/portage/actions/workflows/proof.yml">GitHub's own servers</a> do the same with every change to the code: 4,250 lost servers in the last run, and no wrong byte.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <div class="wrap pair">
+    <h2>Every order in which things can happen</h2>
+    <div>
+      <p>A test meets the orders of events that happen to come up. A second program walks through all of them for one page, on two servers and on three: 34.1 million states. In each it checks that the machine reads what it wrote last, and that it can always go on.</p>
+      <p>Such a walk is worth something only if it can find something. So it is done again with 23 mistakes planted in it, one at a time, and it finds each. Here are the 22 that need only two servers. Choose one to see the shortest way in which it goes wrong. Three of them were real once, until the tests above found them.</p>
+    </div>
+  </div>
+  <div class="wrap walk">
+    <ul class="ways" id="ways" aria-label="Planted mistakes"></ul>
+    <ol class="steps" id="steps" aria-live="polite"></ol>
+  </div>
+</section>
+
+<section>
+  <div class="wrap pair">
+    <h2>How fast it is</h2>
+    <div><p>That depends on what a machine does. A language model reads all of itself for every token. A small one that lies half on each server keeps most of its speed. One of 30 GiB, which no server here can hold, writes 4 to 4.8 tokens a second on two of them.</p><p>A database that picks its accounts at random is the hard case: whatever it needs next may lie on either server. It keeps about half of its speed, and its processors stay on the server that has most of it.</p></div>
+  </div>
+  <div class="wrap bars" id="bars"></div>
+  <div class="wrap"><p class="note">In the orange bars a part of the machine lies on other servers. The database on one server is a smaller one, of 60 million accounts, since the whole one fits no server here. All of it was measured on boxd machines between 28 December and 1 January, and the numbers are in the repository&#x27;s README.</p></div>
+</section>
+
+<section>
+  <div class="wrap pair">
+    <h2>One line, and virtax does the rest</h2>
+    <div>
+      <p>In the cluster file, a worker says how much of its memory it lends and to whom. virtax's own installer rolls that out, and from then on virtax counts the memory as the other worker's. A machine that fits its server lives there whole, as before. One that does not is spread, and nobody has to ask for it.</p>
+      <p>Most of the work is done by parts that virtax already had for moving, pausing, growing and storing machines.</p>
+    </div>
+  </div>
+  <div class="term" tabindex="0" role="region" aria-label="What was typed, and what virtax answered"><pre><b>$ vx machine create dsk_dac5fb2206f40533314d --name books --cpus 2 --memory 34304M --wait</b>
+error: no worker has room for the machine
+  why: every worker lacks free memory: server-1 has 30.0 GiB free of 31.4 GiB and the machine needs 33.5 GiB; server-2 has 7.0 GiB free of 7.8 GiB and the machine needs 33.5 GiB
+
+<b>$ grep -A5 server-2 cluster.toml</b>
+name = "server-2"
+ssh = "server-2"
+at = "10.0.0.2"
+spare = 0
+<em>lend = { to = "server-1", memory = "5888MiB" }</em>
+
+<b>$ virtax-install up cluster.toml</b>
+...
+Virtax 0.1.24-two-servers.4 is up!
+
+<b>$ vx node get server-1</b>
+...
+              Memory: 35.1 GiB
+
+<b>$ vx machine create dsk_dac5fb2206f40533314d --name books --cpus 2 --memory 34304M ...</b>
+...
+       Phase: running
+      Worker: server-1
+      Memory: 33.5 GiB of at most 33.5 GiB</pre></div>
+</section>
+
+<section class="wrap">
+  <h2>What it cannot do yet</h2>
+  <ul class="not"><li><h3>Survive the loss of its own server</h3><p>The machine ends with the server that it was started on, as on any virtax server. Those that lend to it may die.</p></li><li><h3>Use the processors of several servers at once</h3><p>All of a machine's processors are on one server at a time. A machine whose processors work in different places suffers from that.</p></li><li><h3>Rewrite all of its memory quickly</h3><p>The first server keeps a copy on its disk of every page that another one has. A program that writes everything anew in a loop pays for that with most of its speed.</p></li><li><h3>Move, be saved, or shrink</h3><p>A machine that is spread can do none of these. virtax refuses them with a reason, and the machine runs on.</p></li><li><h3>Wait out a long pause of the network</h3><p>A server that is silent for longer than 1.5 seconds is given up, unless that time is set longer. All that it had comes from the disk then, which is slower.</p></li><li><h3>Cross an open network</h3><p>The servers prove to each other that they are of one cluster, but what they say after that is not encrypted. They need a private network.</p></li><li><h3>Run on every processor</h3><p>virtax runs on arm64 too, Portage on x86-64 only. And some of GitHub's virtual test servers with Intel's Xeon refuse a machine that is spread; why is not found yet.</p></li><li><h3>Be as fast as one big server</h3><p>The database keeps about half of its speed, and the model of 30 GiB wrote 6.7 tokens a second on an earlier day and writes 4.8 now. One cause of that was found and put right; the rest is open.</p></li></ul>
+</section>
+
+<section class="wrap pair">
+  <h2>Who did something like it before</h2>
+  <div><p><a href="https://www.nextplatform.com/2017/10/25/dream-software-shared-memory-clusters/">TidalScale</a> sold machines that span servers, on a hypervisor of its own that ran on the bare servers. <a href="https://giantvm.github.io">GiantVM</a> does it with QEMU and <a href="https://lwn.net/Articles/1076634/">changes to KVM</a>. <a href="https://doi.org/10.1145/3552326.3587452">FragVisor</a> lends processors and memory between servers that run its own Linux.</p><p>All three need their own hypervisor or their own kernel on every server. Portage is an ordinary process on an ordinary Linux, inside a platform that already moves machines, serves their disks and connects them, and it survives the loss of a server that lends.</p></div>
+</section>
+
+<div class="try" id="try"><div class="wrap pair">
+  <h2>Take a server away from it yourself</h2>
+  <div>
+    <p>One Linux server with <code>/dev/kvm</code> and 8 GB of memory is enough: the demo makes two out of it. Then <code>g</code> has the machine grow onto the second one, <code>k</code> kills that, and <code>b</code> brings it back.</p>
+<pre>git clone https://github.com/kartikangiras/portage
+cd portage/tests
+./get.sh
+sudo ./watch.py</pre>
+    <p style="margin-top:16px"><a href="https://github.com/kartikangiras/portage#try-it">What it needs, and what else there is to run</a></p>
+  </div>
+</div></div>
+<footer class="wrap foot">
+  <p>Made by <a href="https://github.com/kartikangiras">Kartik Angiras</a> for <a href="https://virtax.dev/hackathon/">virtax's hackathon</a>. It is not made or checked by boxd. Portage is also the name of Gentoo Linux's package manager, which has nothing to do with this.</p>
+  <p>All numbers and recordings on this page are from the runs in <a href="https://github.com/kartikangiras/portage/tree/main/results">results</a>, where it does not say that something is a drawing. boxd's machines are virtual themselves, so all of this ran in virtualization within virtualization. The speeds compare one way of running a machine with another, and are no benchmark of virtax or boxd.</p>
+</footer>
+
+<script type="application/json" id="data">{"bank":{"end":3256,"opened":208,"step":20,"rows":[[0,0.0,0.0,0.0,0,1.0,0],[20,1.14,0.0,0.0,0,1.0,0],[40,2.14,0.0,0.0,0,1.0,0],[60,3.23,0.0,0.0,0,1.0,0],[80,4.33,0.0,0.0,0,1.0,0],[100,5.45,0.0,0.0,0,1.0,0],[120,6.55,0.0,0.0,0,1.0,0],[140,7.64,0.0,0.0,0,1.0,0],[160,8.74,0.0,0.0,0,1.0,0],[180,9.7,0.0,0.0,0,1.0,0],[200,10.52,0.0,0.0,2551,1.0,0],[220,10.53,0.0,0.0,3867,1.0,0],[240,10.53,0.0,0.0,4641,1.0,0],[260,10.53,0.0,0.0,4418,1.0,0],[280,10.53,0.0,0.0,4979,1.0,0],[300,10.53,0.0,0.0,4386,1.0,0],[320,10.53,0.0,0.0,4770,1.0,0],[340,10.53,0.0,0.0,4747,1.0,0],[360,10.53,0.0,0.0,5218,1.0,0],[380,10.54,0.0,0.0,4503,1.0,0],[400,10.67,0.0,0.0,3908,1.0,0],[420,11.59,0.0,0.0,4046,1.0,0],[440,12.23,0.0,0.0,4130,1.0,0],[460,12.89,0.0,0.0,4445,1.0,0],[480,13.58,0.0,0.0,4031,1.0,0],[500,14.23,0.0,0.0,3853,1.0,0],[520,14.82,0.0,0.0,3915,1.0,0],[540,15.42,0.0,0.0,3858,1.0,0],[560,16.03,0.0,0.0,3695,1.0,0],[580,16.65,0.0,0.0,3904,1.0,0],[600,17.28,0.0,0.0,3750,1.0,0],[620,17.89,0.0,0.0,3918,1.0,0],[640,18.53,0.0,0.0,3812,1.0,0],[660,19.18,0.0,0.0,3936,1.0,0],[680,19.89,0.0,0.0,4427,1.0,0],[700,20.61,0.0,0.0,4112,1.0,0],[720,21.27,0.0,0.0,3959,1.0,0],[740,21.97,0.0,0.0,4341,1.0,0],[760,22.68,0.0,0.0,4059,1.0,0],[780,23.34,0.0,0.0,3618,1.0,0],[800,23.92,0.0,0.0,3935,1.0,0],[820,24.53,0.0,0.0,3853,1.0,0],[840,25.15,0.0,0.0,3687,1.0,0],[860,25.78,0.0,0.0,3874,1.0,0],[880,26.4,0.0,0.0,3161,1.0,0],[900,27.07,0.29,0.0,2929,0.92,18],[920,27.09,0.63,0.0,2575,0.52,26],[940,27.13,0.97,0.0,2529,0.85,78],[960,27.16,1.28,0.0,2138,0.86,182],[980,27.21,1.56,0.0,2071,0.88,290],[1000,27.26,1.82,0.0,2138,0.88,402],[1020,27.31,2.11,0.0,1982,0.97,514],[1040,27.35,2.38,0.0,1901,0.94,619],[1060,27.41,2.59,0.0,1862,0.85,706],[1080,27.46,2.84,0.0,1916,0.92,804],[1100,27.53,3.08,0.0,1768,0.91,898],[1120,27.58,3.33,0.0,1824,0.82,994],[1140,27.64,3.52,0.0,1700,0.84,1080],[1160,27.73,3.68,0.0,1669,0.98,1154],[1180,27.8,3.86,0.0,1602,0.91,1231],[1200,27.86,4.07,0.0,2205,0.77,1316],[1220,27.89,4.1,0.0,2718,0.84,1342],[1240,27.89,4.1,0.0,2907,0.84,1342],[1260,27.89,4.1,0.0,2834,0.84,1342],[1280,27.89,4.1,0.0,2637,0.84,1342],[1300,27.89,4.1,0.0,2607,0.84,1342],[1320,27.89,4.1,0.0,2454,0.84,1342],[1340,27.92,4.07,0.0,2539,0.84,1346],[1360,27.92,4.08,0.0,2743,0.52,1348],[1380,27.92,4.08,0.0,2761,0.52,1348],[1400,27.92,4.08,0.0,2823,0.81,1350],[1420,27.92,4.08,0.0,2539,0.69,1352],[1440,27.92,4.08,0.0,2841,0.74,1356],[1460,27.92,4.09,0.0,2779,0.88,1366],[1480,27.92,4.09,0.0,2644,0.84,1370],[1500,27.92,4.09,0.0,2546,0.86,1378],[1520,27.92,4.1,0.0,2779,0.82,1392],[1540,27.92,4.1,0.0,2614,0.78,1394],[1560,27.92,4.1,0.0,2642,0.82,1398],[1580,27.92,4.11,0.0,2804,0.82,1402],[1600,27.92,4.11,0.0,2716,0.88,1406],[1620,27.92,4.11,0.0,2645,0.87,1412],[1640,27.92,4.11,0.0,2720,0.82,1418],[1660,27.92,4.12,0.0,2650,0.82,1424],[1680,27.92,4.12,0.0,2624,0.81,1430],[1700,27.92,4.13,0.0,2903,0.82,1442],[1720,27.92,4.13,0.0,2877,0.85,1446],[1740,27.92,4.13,0.0,2774,0.85,1446],[1760,27.92,4.13,0.0,2743,0.85,1446],[1780,27.92,4.13,0.0,2703,0.78,1450],[1800,27.92,4.13,0.0,2609,0.86,1456],[1820,27.92,4.14,0.0,2352,0.88,1460],[1840,27.92,4.15,0.0,733,0.86,1474],[1860,27.92,4.15,0.0,834,0.79,1476],[1880,27.92,4.15,0.0,1666,0.84,1480],[1900,27.92,4.15,0.0,584,0.93,1516],[1920,27.92,4.15,0.0,443,0.94,1646],[1940,27.92,4.16,0.0,554,0.92,1772],[1960,27.92,4.16,0.0,704,0.91,1888],[1980,27.92,4.16,0.0,1649,0.86,2004],[2000,27.92,4.16,0.0,739,0.83,2010],[2020,27.92,4.16,0.0,459,0.83,2014],[2040,27.92,4.16,0.0,425,0.84,2018],[2060,27.92,4.17,0.0,482,0.91,2038],[2080,27.92,4.17,0.0,465,0.91,2080],[2100,27.92,4.17,0.0,455,0.92,2148],[2120,27.92,4.17,0.0,419,0.9,2306],[2140,27.92,4.18,0.0,952,0.91,2426],[2160,27.92,4.18,0.0,991,0.96,2442],[2180,27.92,4.18,0.0,841,0.91,2456],[2200,27.92,4.18,0.0,1123,0.91,2520],[2220,27.92,4.18,0.0,1046,0.92,2572],[2240,27.92,4.18,0.0,764,0.86,2574],[2260,27.92,4.18,0.0,756,0.86,2574],[2280,27.92,4.18,0.0,1798,0.93,2630],[2300,27.92,0.0,4.18,2595,1.0,2656],[2320,27.92,0.0,4.19,1826,1.0,2656],[2340,27.92,0.0,4.19,1101,1.0,2656],[2360,27.92,0.0,4.19,648,1.0,2656],[2380,27.92,0.0,4.19,1058,1.0,2656],[2400,27.92,0.0,4.19,1082,1.0,2656],[2420,27.92,0.0,4.2,696,1.0,2656],[2440,27.92,0.0,4.2,648,1.0,2656],[2460,27.92,0.56,3.63,514,1.0,2656],[2480,27.92,1.38,2.82,1590,1.0,2656],[2500,27.92,1.92,2.27,2441,1.0,2664],[2520,27.92,2.78,1.42,2449,1.0,2666],[2540,27.92,3.66,0.54,2352,1.0,2670],[2560,27.92,0.35,3.85,2328,1.0,2670],[2580,27.92,1.22,2.98,2236,1.0,2670],[2600,27.92,1.76,2.44,1945,1.0,2672],[2620,27.92,2.19,2.01,1756,1.0,2672],[2640,27.92,2.61,1.6,1369,1.0,2672],[2660,27.92,3.26,0.95,1007,1.0,2680],[2680,27.92,4.21,0.0,1034,1.0,2682],[2700,27.92,4.21,0.0,671,1.0,2682],[2720,27.92,4.21,0.0,732,1.0,2682],[2740,27.92,4.21,0.0,836,0.87,2710],[2760,27.92,4.21,0.0,0,0.87,2710],[2780,27.92,4.22,0.0,0,0.84,2714],[2800,27.92,4.22,0.0,0,0.84,2714],[2820,27.92,4.22,0.0,0,0.78,2716],[2840,27.92,4.22,0.0,0,0.91,2734],[2860,27.92,4.23,0.0,0,0.93,2756],[2880,27.92,4.23,0.0,0,0.77,2758],[2900,27.92,4.22,0.0,0,0.92,2768],[2920,27.92,4.28,0.0,0,0.92,2774],[2940,27.92,4.28,0.0,0,0.92,2774],[2960,27.92,4.28,0.0,0,0.97,2776],[2980,27.92,4.28,0.0,0,0.63,2778],[3000,27.92,4.28,0.0,0,0.63,2778],[3020,27.92,4.28,0.0,0,0.63,2778],[3040,27.92,4.28,0.0,0,0.63,2778],[3060,27.92,4.28,0.0,0,0.63,2778],[3080,27.92,4.28,0.0,0,0.63,2778],[3100,27.92,4.28,0.0,0,0.91,2780],[3120,27.92,4.28,0.0,0,0.91,2780],[3140,27.92,4.29,0.0,0,0.92,2790],[3160,27.92,4.29,0.0,0,0.92,2790],[3180,27.92,4.29,0.0,0,0.92,2790],[3200,27.92,4.29,0.0,0,0.92,2790],[3220,27.92,4.29,0.0,0,0.91,2792],[3240,27.92,4.29,0.0,0,0.91,2792]],"audits":[[215,62,7],[2140,5146235,305],[2285,5363091,144],[2487,5588208,161],[2825,6043908,183],[2900,6204945,74]],"done":[[0,0],[20,0],[40,0],[60,0],[80,0],[100,0],[120,0],[140,0],[160,0],[180,0],[200,0],[220,30645],[240,108068],[260,200988],[280,289444],[300,389131],[320,476946],[340,572449],[360,667491],[380,771963],[400,862121],[420,940365],[440,1021372],[460,1104061],[480,1193057],[500,1273764],[520,1350907],[540,1429291],[560,1506535],[580,1580514],[600,1658679],[620,1733759],[640,1812204],[660,1888526],[680,1967331],[700,2055966],[720,2138295],[740,2217561],[760,2304474],[780,2385742],[800,2458180],[820,2536965],[840,2614108],[860,2687927],[880,2765491],[900,2828779],[920,2887422],[940,2938978],[960,2989612],[980,3032418],[1000,3073883],[1020,3116689],[1040,3156372],[1060,3194433],[1080,3231713],[1100,3270074],[1120,3305472],[1140,3341992],[1160,3376028],[1180,3409444],[1200,3441519],[1220,3485666],[1240,3540085],[1260,3598288],[1280,3655029],[1300,3707826],[1320,3760022],[1340,3809155],[1360,3859990],[1380,3914909],[1400,3970188],[1420,4026709],[1440,4077544],[1460,4134425],[1480,4190065],[1500,4243002],[1520,4293977],[1540,4349617],[1560,4401953],[1580,4454850],[1600,4510991],[1620,4565369],[1640,4618326],[1660,4672785],[1680,4725842],[1700,4778379],[1720,4836501],[1740,4894103],[1760,4949643],[1780,5004562],[1800,5058681],[1820,5110917],[1840,5157573],[1860,5171706],[1880,5187788],[1900,5219911],[1920,5231172],[1940,5239714],[1960,5250396],[1980,5263970],[2000,5295766],[2020,5310016],[2040,5318866],[2060,5327061],[2080,5336355],[2100,5345321],[2120,5354094],[2140,5362173],[2160,5381003],[2180,5400631],[2200,5417288],[2220,5439530],[2240,5460247],[2260,5475378],[2280,5490351],[2300,5525962],[2320,5577358],[2340,5612219],[2360,5632901],[2380,5645073],[2400,5664947],[2420,5685272],[2440,5698346],[2460,5710519],[2480,5720174],[2500,5750042],[2520,5795895],[2540,5841899],[2560,5886081],[2580,5929812],[2600,5971814],[2620,6008350],[2640,6041336],[2660,6079904],[2680,6109324],[2700,6139532],[2720,6159136],[2740,6180521],[2760,6204945],[2780,6204945],[2800,6204945],[2820,6204945],[2840,6204945],[2860,6204945],[2880,6204945],[2900,6204945],[2920,6204945],[2940,6204945],[2960,6204945],[2980,6204945],[3000,6204945],[3020,6204945],[3040,6204945],[3060,6204945],[3080,6204945],[3100,6204945],[3120,6204945],[3140,6204945],[3160,6204945],[3180,6204945],[3200,6204945],[3220,6204945],[3240,6204945],[3256,6204945]],"accounts":[[208,60000000.0],[402,65000000.0],[430,70000000.0],[478,80000000.0],[531,90000000.0],[584,100000000.0],[636,110000000.0],[684,120000000.0],[731,130000000.0],[778,140000000.0],[830,150000000.0],[882,160000000.0],[969,170000000.0],[1073,180000000.0],[1191,190000000.0],[1203,191000000.0],[3256,191000000.0]],"full":402,"grown":404,"all_open":1203,"uneven":null,"killed":2285.5,"back":2441.7,"failed":0,"servers":[31.4,7.8],"off":"Server 2 is switched off","words":[[2550,"It is silent once more, which nobody planned. The bank goes on again"],[2676,"Server 2 has its part of the machine again"]]},"close":{"from":200.05,"stays":[[2,200.0398,200.0825,"Device"],[1,200.094,200.4219,"Full"],[2,200.4871,200.5526,"Called"],[1,200.5601,201.0902,"Full"],[2,201.1475,201.5824,"Called"],[1,201.615,202.393,"Full"],[2,202.4791,202.6189,"Called"],[1,202.6382,203.1852,"Full"],[2,203.2589,203.317,"Device"],[1,203.3301,203.6833,"Full"],[2,203.7634,203.8318,"Called"],[1,203.8395,204.2592,"Full"],[2,204.3427,204.648,"Called"],[1,204.6741,205.2164,"Full"],[2,205.2893,205.6791,"Called"],[1,205.7218,206.4307,"Full"]],"secs":6},"home":{"end":520,"rows":[[0,2.465,3759],[20,0.748,3729],[40,0.546,3800],[60,0.301,4038],[80,0.518,4086],[100,0.289,4005],[120,0.314,4238],[140,0.477,4248],[160,0.328,4233],[180,0.409,4395],[200,0.304,4349],[220,0.3,3938],[240,0.274,4535],[260,0.38,4432],[280,0.304,4046],[300,0.54,4416],[320,0.203,4313],[340,0.358,4395],[360,0.231,4579],[380,0.271,4744],[400,0.22,4538],[420,0.256,4282],[440,0.301,4382],[460,0.148,3865],[480,0.504,4415],[500,0.422,3986]],"first":2.465,"last":0.422},"lost":{"each":[[0,0,0.0],[3,1,1.95],[3,1,1.8],[1,1,1.55],[0,1,0.03],[1,1,1.88],[3,1,1.86],[3,1,1.88],[0,0,0.03],[3,1,1.78],[3,0,1.54],[1,1,1.72],[2,null,null],[3,1,1.69],[3,1,1.73],[1,1,1.9],[2,null,null],[0,0,0.04],[3,0,2.01],[1,0,1.77],[2,null,null],[1,1,1.58],[2,null,null],[0,1,0.03],[1,null,null],[1,1,1.85],[3,1,0.64],[1,null,null],[1,1,1.93],[0,1,0.04],[3,1,1.96],[3,1,1.21],[2,0,1.66],[1,1,1.69],[2,1,1.85],[0,1,0.04],[1,1,2.02],[1,1,1.73],[3,null,null],[3,1,0.53],[1,null,null],[3,1,1.91],[3,0,1.74],[1,null,null],[2,1,1.59],[3,1,0.64],[3,1,1.89],[3,1,0.64],[2,0,2.0],[0,1,0.02],[3,1,0.68],[3,null,null],[0,1,0.03],[2,1,1.7],[2,null,null],[2,0,1.91],[2,1,1.54],[3,1,1.92],[1,null,null],[3,1,0.66],[2,null,null],[2,null,null],[0,0,0.04],[2,1,1.69],[0,1,0.03],[1,null,null],[1,null,null],[2,null,null],[0,1,0.05],[1,null,null],[3,1,1.99],[3,0,0.23],[3,1,1.66],[1,1,1.71],[3,0,1.88],[0,1,0.04],[3,0,1.77],[3,1,1.64],[2,0,1.92],[2,null,null],[2,null,null],[3,1,1.42],[0,0,0.0],[1,1,1.69],[2,0,1.88],[1,1,1.91],[3,0,1.59],[3,0,0.67],[3,1,1.6],[0,1,0.02],[1,1,2.0],[1,null,null],[1,1,1.75],[1,1,2.02],[0,0,0.01],[1,null,null],[2,1,1.63],[3,1,1.52],[3,0,0.64],[2,0,1.66],[3,1,1.91],[1,null,null],[3,1,1.54],[2,0,1.64],[3,1,1.53],[0,1,0.03],[2,null,null],[0,1,0.04],[2,null,null],[1,1,1.6],[2,null,null],[0,1,0.05],[0,1,0.03],[3,0,1.57],[2,1,1.9],[0,1,0.04],[1,1,1.58],[3,0,1.89],[1,null,null],[2,1,1.73],[2,null,null],[0,1,0.03],[1,0,1.97],[3,1,1.54],[0,null,null],[1,1,1.84],[3,1,1.07],[1,0,1.86],[3,1,1.45],[1,null,null],[3,1,1.22],[0,1,0.01],[0,1,0.04],[0,1,0.02],[2,0,1.56],[2,1,1.56],[1,null,null],[1,1,1.92],[2,1,1.85],[1,null,null],[0,0,0.05],[2,null,null],[3,1,1.82],[0,0,0.01],[3,1,0.69],[3,1,1.96],[1,null,null],[3,1,0.63],[0,0,0.01],[3,1,1.57],[0,1,0.04],[2,null,null],[2,1,1.55],[3,1,1.66],[0,0,0.05],[1,1,1.6],[2,null,null],[1,null,null],[0,1,0.06],[0,1,0.04],[0,1,0.03],[1,1,1.52],[2,1,1.62],[1,1,1.75],[1,0,1.94],[2,null,null],[3,null,null],[3,1,0.04],[0,0,0.02],[2,0,1.54],[3,0,1.5],[1,null,null],[0,0,0.04],[0,0,0.02],[3,1,1.45],[2,0,1.72],[1,null,null],[1,1,1.8],[2,1,2.02],[3,0,1.23],[3,1,0.64],[0,1,0.03],[3,0,1.62],[0,1,0.03],[0,1,0.02],[2,1,1.66],[0,1,0.02],[3,1,1.49],[3,1,0.63],[1,0,1.73],[2,0,1.73],[3,1,0.68],[2,null,null],[0,1,0.04],[1,null,null],[0,1,0.04],[3,1,1.58],[3,1,1.49],[3,1,1.7],[1,0,1.61],[2,null,null],[0,1,0.04],[2,1,1.68],[1,null,null],[2,null,null],[1,null,null],[0,1,0.05],[0,1,0.02],[1,null,null],[2,1,1.93],[1,0,1.94],[3,0,1.93],[2,1,2.01],[1,null,null],[2,1,1.79],[0,1,0.05],[0,0,0.03],[1,1,1.84],[2,null,null],[3,1,1.92],[2,null,null],[1,null,null],[3,1,1.25],[0,0,0.01],[0,0,0.03],[2,0,1.67],[1,1,1.64],[1,null,null],[2,null,null],[2,null,null],[1,null,null],[3,1,1.93],[1,null,null],[1,null,null],[3,0,1.9],[1,null,null],[2,1,1.84],[0,1,0.04],[2,1,1.86],[2,null,null],[1,0,1.98],[1,1,1.62],[1,null,null],[1,null,null],[0,0,0.06],[3,0,0.64],[1,1,1.72],[2,1,1.92],[2,1,1.78],[1,1,1.6],[1,0,1.64],[0,1,0.02],[2,1,1.67],[0,1,0.02],[1,1,1.92],[1,null,null],[1,1,1.54],[2,1,1.89],[3,1,1.05],[1,1,1.58],[2,0,1.68],[3,1,1.63],[1,1,1.86],[2,1,2.03],[2,1,2.0],[0,1,0.04],[0,1,0.01],[1,1,2.0],[0,0,0.02],[1,1,1.88],[0,1,0.02],[1,1,2.03],[1,null,null],[0,1,0.04],[0,1,0.02],[3,0,1.71],[0,1,0.03],[3,0,1.87],[2,1,1.68],[1,1,1.59],[0,1,0.02],[0,1,0.02],[0,1,0.03],[0,1,0.02],[0,1,0.02],[0,0,0.01],[3,1,1.25],[0,1,0.02],[1,1,1.84],[0,1,0.03],[2,null,null],[0,1,0.03],[1,1,1.71],[2,1,1.95],[0,1,0.02],[2,1,1.65],[2,1,1.91],[3,1,1.74],[1,0,1.95],[3,1,1.68],[2,1,1.75],[0,1,0.03],[3,1,1.72],[0,0,0.03],[2,1,1.6],[3,null,null],[1,1,1.67],[1,0,1.75],[1,null,null],[3,1,1.86],[0,0,0.02],[3,1,1.79],[3,1,1.66],[3,0,1.94],[1,null,null],[0,1,0.03],[1,1,1.81],[2,null,null],[0,0,0.04],[3,1,1.51],[2,null,null],[1,null,null],[2,null,null],[2,null,null],[2,1,1.77],[2,null,null],[2,0,1.83],[1,0,1.56],[2,null,null],[0,0,0.03],[2,null,null],[1,1,1.87],[3,1,2.03],[0,1,0.04],[2,null,null],[3,1,2.0],[2,null,null],[0,0,0.02],[2,1,1.78],[3,1,0.66],[0,1,0.01],[3,1,1.83],[2,null,null],[1,null,null],[2,null,null],[2,1,1.75],[0,1,0.04],[0,0,0.01],[3,1,1.54],[0,0,0.02],[3,1,1.18],[0,1,0.03],[1,null,null],[2,null,null],[3,1,1.9],[3,0,0.66],[0,1,0.01],[0,0,0.0],[1,null,null],[0,1,0.04],[2,0,1.69],[1,0,1.53],[3,1,1.48],[3,1,1.47],[3,1,1.44],[1,1,1.84],[1,null,null],[0,1,0.04],[1,1,1.75],[0,1,0.01],[3,1,1.74],[2,1,1.82],[0,1,0.02],[0,0,0.02],[1,1,1.6],[3,0,1.68],[1,1,1.64],[2,null,null],[3,1,1.26],[1,1,1.97],[0,null,null],[2,0,1.58],[0,1,0.03],[3,1,1.97],[3,0,1.94],[1,null,null],[3,0,1.04],[1,null,null],[3,1,1.59],[1,null,null],[0,0,0.04],[0,0,0.02],[0,1,0.03],[0,1,0.02],[0,1,0.03],[0,1,0.05],[2,1,1.57],[2,0,1.68],[2,null,null],[1,null,null],[2,1,1.97],[3,1,1.53],[0,1,0.04],[0,1,0.03],[0,0,0.02],[0,0,0.02],[1,null,null],[1,null,null],[1,1,1.98],[3,0,1.05],[2,1,1.82],[2,1,1.87],[2,1,1.54],[3,1,1.61],[0,0,0.03],[1,1,1.54],[3,0,1.95],[3,1,1.47],[1,0,1.62],[3,0,0.66],[2,0,1.96],[1,null,null],[1,null,null],[2,1,1.74],[3,1,0.67],[2,1,1.88],[0,1,0.03],[3,1,1.53],[1,1,1.61],[0,1,0.02],[1,null,null],[3,1,1.76],[1,null,null],[1,1,1.99],[3,1,1.79],[3,1,1.88],[1,1,1.78],[1,1,1.93],[1,1,1.67],[0,0,0.02],[3,0,1.91],[3,1,2.02],[0,0,0.02],[1,null,null],[1,1,1.65],[1,1,1.85],[0,1,0.04],[2,null,null],[1,null,null],[0,1,0.05],[0,1,0.03],[3,0,1.65],[0,0,0.02],[1,1,1.8],[1,0,1.66],[1,null,null],[3,1,1.58],[0,0,0.04],[1,null,null],[0,1,0.02],[0,0,0.01],[3,1,1.94],[2,null,null],[2,null,null],[1,null,null],[1,null,null],[3,1,0.26],[0,1,0.02],[2,0,1.86],[2,1,1.92],[3,1,1.72],[1,1,1.81],[3,0,1.77],[2,0,1.68],[3,1,1.54],[0,1,0.02],[1,0,1.58],[3,1,0.68],[1,1,1.9],[3,1,1.98],[3,1,1.84],[2,1,1.67],[3,0,1.84],[2,1,1.91],[0,1,0.04],[2,null,null],[1,null,null],[2,null,null],[0,1,0.05],[3,1,1.64],[1,null,null],[0,1,0.03],[0,1,0.03],[1,1,1.68],[2,null,null],[1,1,1.13],[1,0,1.73],[0,1,0.04],[1,1,1.8],[1,null,null],[3,1,1.66],[3,0,1.19],[3,null,null],[3,1,1.79],[0,0,0.01],[3,1,1.94],[3,0,1.92],[1,1,1.87],[2,null,null],[3,0,1.99],[2,1,1.7],[0,1,0.03],[2,null,null],[3,1,0.65],[2,1,1.77],[0,1,0.02],[2,0,1.78],[0,1,0.01],[0,1,0.03],[3,0,1.68],[0,0,0.02],[1,0,1.85],[2,null,null],[3,1,1.72],[3,0,1.53],[3,1,0.24],[2,null,null],[1,null,null],[2,null,null],[1,null,null],[2,null,null],[2,1,1.84],[1,null,null],[1,1,1.98],[1,1,1.82],[2,1,1.65],[2,1,1.88],[0,0,0.0],[3,1,1.96],[2,1,1.53],[2,null,null],[1,1,0.87],[0,1,0.03],[3,1,0.66],[3,1,1.6],[0,1,0.03],[0,1,0.04],[2,1,1.62],[0,1,0.01],[3,1,1.63],[1,null,null],[2,null,null],[1,1,2.01],[0,1,0.03],[3,1,0.49],[3,1,1.77],[0,1,0.02],[2,null,null],[3,1,1.55],[0,1,0.03],[0,1,0.04],[0,1,0.03],[2,0,1.68],[1,null,null],[2,1,1.77],[1,1,2.0],[3,1,1.14],[0,1,0.03],[1,null,null],[1,null,null],[3,0,1.55],[1,0,1.72],[2,0,1.69],[2,1,1.91],[3,1,1.1],[1,null,null],[0,1,0.02],[0,1,0.03],[0,1,0.03],[2,null,null],[0,1,0.04],[0,0,0.02],[2,null,null],[0,1,0.04],[0,1,0.03],[2,null,null],[3,1,1.52],[2,null,null],[0,0,0.03],[1,null,null],[1,1,1.54],[3,1,1.94],[1,1,1.86],[3,null,null],[1,1,0.12],[3,0,1.89],[0,0,0.02],[0,0,0.03],[3,1,1.86],[3,1,1.58],[2,null,null],[3,1,0.12],[2,1,1.87],[0,0,0.03],[1,0,1.67],[1,null,null],[1,null,null],[2,1,1.98],[2,null,null],[0,1,0.04],[0,1,0.04],[2,null,null],[1,1,1.57],[3,1,1.49],[3,1,1.97],[2,0,1.58],[1,1,2.01],[3,1,1.94],[3,1,1.55],[3,1,1.59],[2,1,1.68],[3,1,0.24],[1,null,null],[0,1,0.02],[3,1,1.89],[0,0,0.02],[3,1,1.58],[0,0,0.01],[2,null,null],[2,1,1.7],[3,1,0.64],[3,1,1.99],[3,null,null],[3,1,1.89],[2,1,1.91],[1,1,1.58],[0,1,0.05],[3,1,1.91],[1,null,null],[3,1,0.63],[1,1,1.69],[1,null,null],[3,1,1.65],[1,1,1.62],[0,null,null],[0,0,0.02],[0,0,0.01],[0,0,0.02],[0,1,0.03],[0,1,0.03],[1,null,null],[0,1,0.03],[1,0,1.8],[3,1,1.53],[3,0,1.55],[0,1,0.03],[1,null,null],[1,null,null],[1,1,1.81],[3,1,1.94],[2,null,null],[3,0,1.73],[2,null,null],[2,1,1.65],[1,0,1.77],[3,1,2.03],[1,null,null],[0,1,0.04],[3,1,1.69],[0,1,0.02],[1,1,1.61],[1,null,null],[0,1,0.04],[3,1,1.99],[1,1,1.55],[3,1,1.42],[1,0,1.9],[1,1,1.58],[0,0,0.01],[2,null,null],[3,0,1.25],[3,1,1.46],[2,null,null],[3,1,1.48],[0,0,0.01],[0,1,0.04],[3,0,1.52],[1,null,null],[3,0,1.69],[1,null,null],[1,1,2.0],[1,1,2.0],[2,null,null],[1,null,null],[1,null,null],[3,1,0.22],[3,1,1.7],[1,1,1.72],[1,null,null],[1,null,null],[0,1,0.04],[2,0,1.96],[3,null,null],[2,1,1.72],[2,1,1.7],[2,null,null],[1,null,null],[1,1,1.7],[3,1,1.79],[3,0,1.22],[3,1,1.8],[2,null,null],[2,1,1.63],[1,null,null],[0,1,0.04],[2,1,2.02],[1,0,1.67],[1,null,null],[1,1,1.8],[3,0,0.2],[1,1,1.74],[2,0,1.88],[0,1,0.02],[3,1,1.83],[3,1,1.93],[3,1,1.64],[1,1,1.6],[3,1,1.49],[1,0,1.67],[2,1,1.78],[1,null,null],[3,1,1.62],[3,1,0.66],[0,1,0.03],[0,1,0.03],[2,null,null],[0,1,0.04],[1,1,1.65],[1,null,null],[1,1,1.61],[3,1,1.88],[3,0,0.98],[3,0,1.72],[1,1,1.77],[2,1,1.84],[3,1,0.37],[0,1,0.03],[2,1,1.92],[2,1,1.81],[2,1,1.75],[3,null,null],[2,0,1.02],[2,1,1.94],[0,1,0.02],[2,null,null],[3,1,2.0],[2,null,null],[1,null,null],[2,null,null],[2,0,1.83],[1,null,null],[1,null,null],[2,null,null],[1,null,null],[2,1,1.82],[0,0,0.04],[3,1,1.7],[3,0,1.48],[2,0,1.78],[2,1,1.96],[1,null,null],[1,1,1.55],[0,1,0.03],[1,1,1.64],[1,1,1.6],[1,1,1.76],[1,1,2.01],[0,1,0.04],[3,1,1.94],[1,1,1.87],[2,0,1.6],[2,null,null],[2,1,2.0],[1,0,1.6],[1,0,1.67],[3,0,1.04],[2,null,null],[1,null,null],[3,0,1.76],[0,1,0.02],[2,null,null],[0,1,0.04],[2,0,1.67],[0,1,0.03],[3,1,0.69],[3,1,1.8],[1,null,null],[0,1,0.03],[0,1,0.04],[3,0,1.74],[0,1,0.02],[2,1,1.88],[1,null,null],[3,1,0.64],[2,0,1.91],[0,0,0.02],[1,null,null],[0,0,0.03],[3,0,1.7],[0,1,0.04],[2,1,1.57],[3,1,1.68],[3,0,1.57],[2,null,null],[3,1,1.77],[0,1,0.03],[2,1,2.02],[3,0,1.21],[1,1,1.98],[1,null,null],[0,1,0.03],[2,1,1.9],[1,0,1.67],[1,1,1.64],[0,1,0.02],[3,1,1.96],[3,1,0.67],[2,null,null],[0,1,0.02],[1,1,1.88],[3,1,1.48],[0,1,0.04],[3,1,1.85],[2,1,1.9],[0,1,0.02],[0,0,0.03],[0,1,0.04],[1,null,null],[1,1,1.72],[0,1,0.02],[0,0,0.02],[1,null,null],[3,1,1.61],[0,1,0.02],[1,1,1.6],[3,1,1.62],[3,0,1.47],[0,null,null],[2,null,null],[2,1,1.84],[0,0,0.03],[0,1,0.02],[1,0,1.78],[0,0,0.03],[2,1,1.91],[1,null,null],[0,1,0.05],[3,1,0.66],[3,1,1.95],[0,1,0.02],[2,null,null],[3,1,1.75],[2,null,null],[2,1,2.02],[0,1,0.04],[3,0,1.49],[0,1,0.01],[0,1,0.01],[0,0,0.02],[0,0,0.03],[0,1,0.05],[2,null,null],[2,null,null],[1,null,null],[0,1,0.05],[1,1,1.67],[0,1,0.03],[1,null,null],[2,null,null],[0,0,0.02],[2,1,1.86],[0,1,0.02],[1,1,1.83],[0,1,0.03],[3,0,0.69],[0,0,0.01],[0,0,0.01],[1,0,1.59],[0,1,0.04],[2,1,1.74],[1,1,1.56],[0,1,0.02],[3,0,1.94],[2,1,1.9],[2,0,1.68],[2,0,1.97],[2,null,null],[1,null,null],[3,1,1.52],[0,1,0.03],[0,1,0.02],[1,1,1.55],[1,null,null],[1,1,1.89],[1,null,null],[0,1,0.04],[2,1,1.64],[3,0,1.72],[3,1,1.87],[2,1,1.82],[2,1,1.86],[1,1,1.8],[0,1,0.04],[2,1,1.63],[1,null,null],[3,0,1.93],[0,1,0.03],[1,0,1.94],[2,null,null],[1,null,null],[2,0,1.68],[1,null,null],[1,null,null],[0,1,0.05],[1,0,1.67],[2,null,null],[0,1,0.07],[0,0,0.0],[0,0,0.02],[3,1,1.74],[3,1,1.79],[3,1,1.49],[3,1,1.58],[0,1,0.02],[3,1,1.93],[1,1,1.79],[2,null,null],[0,1,0.03],[2,0,1.66],[0,1,0.02],[2,1,1.58],[1,null,null],[1,null,null],[1,1,1.69],[2,1,1.73],[2,null,null],[3,1,1.54],[0,1,0.03],[1,0,1.94],[1,null,null],[3,1,1.5],[0,1,0.03],[0,0,0.03],[0,1,0.02],[2,null,null],[3,1,1.62],[1,1,1.8],[0,1,0.04],[1,null,null],[1,1,1.91],[1,1,1.7],[2,0,2.0],[3,1,1.26],[2,null,null],[2,1,1.86],[2,1,1.75],[3,1,1.73],[3,1,1.86],[0,1,0.03],[3,0,1.48],[2,1,1.69],[2,null,null],[2,0,1.66],[3,1,1.55],[2,1,1.84],[1,null,null],[0,1,0.04],[2,1,1.88],[3,0,1.54],[0,1,0.02],[3,1,1.32],[1,0,1.89],[1,1,1.85],[1,1,1.89],[1,1,1.64],[2,0,1.76],[2,null,null],[1,0,1.7],[2,null,null],[0,1,0.05],[2,null,null],[0,1,0.04],[2,null,null],[2,1,1.7],[0,1,0.02],[3,1,1.6],[3,1,1.47],[1,0,1.54],[3,0,1.54],[3,1,2.03]]},"ways":[{"name":"a page is asked for again before it is out of memory","steps":["the page is the home's, or the lender's","nothing used the page for long: it is shut, to go","the lender is told that it is its own","it is kept on the disk","it is noted down as gone","the home reads the page from its disk, and tells the lender","the home notes down that the page came","it is taken out of memory","whoever waited for it goes on"],"wrong":"the page is noted down as here, and is not: the machine waits forever"},{"name":"a page is given away while it can still be written into","steps":["the page is the home's, or the lender's","nothing used the page for long: it is shut, to go","the machine writes","the lender is told that it is its own","it is kept on the disk","it is noted down as gone","it is taken out of memory","the home reads the page from its disk, and tells the lender"],"wrong":"the machine reads what is not what it wrote last"},{"name":"a page is read to be given away before it is shut","steps":["the page is the home's, or the lender's","nothing used the page for long: it is shut, to go","the machine writes","the lender is told that it is its own","it is kept on the disk","it is noted down as gone","it is taken out of memory","whoever waited for it goes on","the home reads the page from its disk, and tells the lender"],"wrong":"the machine reads what is not what it wrote last"},{"name":"a page changes places, and the other server is not told","steps":["the page is the home's, or the lender's","nothing used the page for long: it is shut, to go","the lender is told that it is its own","it is kept on the disk","it is noted down as gone","it is taken out of memory","whoever waited for it goes on","the home asks for the page"],"wrong":"the lender is asked for what it does not have"},{"name":"a page that is given away is not kept on the disk","steps":["the page is the home's, or the lender's","the machine writes","nothing used the page for long: it is shut, to go","the lender is told that it is its own","it is kept on the disk","it is noted down as gone","it is taken out of memory","whoever waited for it goes on","the home reads the page from its disk, and tells the lender"],"wrong":"the machine reads what is not what it wrote last"},{"name":"a page that came is compared with what it is by now, not with what came","steps":["the page is the home's, or the lender's","THE LENDER DIES","the home goes on without the dead lender","the home reads the page from its disk","the machine writes","the home notes down that the page came","they leave, and the page goes back","the home reads the page from its disk"],"wrong":"the machine reads what is not what it wrote last"},{"name":"a page comes from the disk, and the server that it belongs to is not told","steps":["the page is the home's, or the lender's","the home reads the page from its disk, and tells the lender","the home notes down that the page came","too many are here: the page is shut, to go back","it is kept on the disk if it has to be","the lender is told what it is now"],"wrong":"what goes back was not away"},{"name":"a page goes back, and what the machine wrote into it here is not said","steps":["the page is the home's, or the lender's","the home asks for the page","the lender hears that, and answers","the page comes home","the machine writes","the home notes down that the page came","too many are here: the page is shut, to go back","it is kept on the disk if it has to be","the lender is told what it is now","it is noted down as gone","it is taken out of memory","whoever waited for it goes on","the home asks for the page","the lender hears that, and answers","the home hears that it was heard","the lender hears that, and answers","the page comes home"],"wrong":"the machine reads what is not what it wrote last"},{"name":"a page goes back changed, and the disk is not told","steps":["the page is the home's, or the lender's","the home asks for the page","the lender hears that, and answers","the page comes home","the machine writes","the home notes down that the page came","too many are here: the page is shut, to go back","it is kept on the disk if it has to be","the lender is told what it is now","it is noted down as gone","it is taken out of memory","whoever waited for it goes on","the home reads the page from its disk, and tells the lender"],"wrong":"the machine reads what is not what it wrote last"},{"name":"a page goes back to a server that turns out to be gone, and is thought to be on the disk","steps":["the page is the home's, or the lender's","THE LENDER DIES","the home goes on without the dead lender","the home reads the page from its disk","the machine writes","the home notes down that the page came","a lender comes, with nothing","a lender is given the disk's page as it is here","the home notes down that it is the lender's","too many are here: the page is shut, to go back","it is kept on the disk if it has to be","THE LENDER DIES","the lender cannot be told, for it is gone: the page stays","the home goes on without the dead lender","they leave, and the page goes back","the home reads the page from its disk"],"wrong":"the machine reads what is not what it wrote last"},{"name":"a page went, and stays in memory","steps":["the page is the home's, or the lender's","nothing used the page for long: it is shut, to go","the lender is told that it is its own","it is kept on the disk","it is noted down as gone","it is taken out of memory","whoever waited for it goes on","the machine writes","the processors stop, to go to a lender","they and the devices stand still","the lender hears that, and answers","the home hears that it was heard","they leave","the processors arrive at the lender"],"wrong":"the machine reads what is not what it wrote last"},{"name":"the processors leave while pages are still on their way","steps":["the page is the home's, or the lender's","the home reads the page from its disk, and tells the lender","the home notes down that the page came","the processors stop, to go to a lender","they and the devices stand still","they leave, and the page goes back"],"wrong":"what comes to the lender is not at both"},{"name":"the processors leave, and what changed of a page stays behind","steps":["the page is the home's, or the lender's","the home asks for the page","the lender hears that, and answers","the page comes home","the machine writes","the home notes down that the page came","the processors stop, to go to a lender","they and the devices stand still","they leave","the processors arrive at the lender"],"wrong":"the machine reads what is not what it wrote last"},{"name":"a sealed page is written into, and nobody notes that","steps":["the page is the home's, or the lender's","the home reads the page from its disk, and tells the lender","the home notes down that the page came","the processors stop, to go to a lender","they and the devices stand still","THE LENDER DIES","nothing more comes from the dead lender","they leave","the home seals the page","the home goes on without the dead lender","the machine writes","they leave, and the page goes back","the home reads the page from its disk"],"wrong":"the machine reads what is not what it wrote last"},{"name":"a page that changed on one server stays sealed towards another","steps":["the page is the home's, or the lender's","the processors stop, to go to a lender","they and the devices stand still","they leave","the processors arrive at the lender","the lender asks for the page","the home gives the page","the page comes to the lender","the lender notes down that the page came","the home seals the page","the processors stop, to go home","they leave the lender","the processors arrive at home","the processors stop, to go to a lender","they and the devices stand still","they leave","the processors arrive at the lender","the lender asks for the page","the home gives the page","the page comes to the lender","the machine writes","the lender notes down that the page came","the processors stop, to go home","they leave the lender","the processors arrive at home","the processors stop, to go to a lender","they and the devices stand still","they leave","the processors arrive at the lender"],"wrong":"the machine reads what is not what it wrote last"},{"name":"the disk takes what comes ahead of the processors before they are there","steps":["the page is the home's, or the lender's","the processors stop, to go to a lender","they and the devices stand still","they leave","the processors arrive at the lender","the machine writes","the processors stop, to go home","they leave the lender","what the lender's own page is now comes ahead of the processors","THE LENDER DIES","the home goes on without the dead lender","the home reads the page from its disk"],"wrong":"the machine reads what is not what it wrote last"},{"name":"what comes with the processors is taken in before all of it is there","steps":["the page is the home's, or the lender's","the processors stop, to go to a lender","they and the devices stand still","they leave","the processors arrive at the lender","the lender asks for the page","the home gives the page","the page comes to the lender","the machine writes","the lender notes down that the page came","the processors stop, to go home","they leave the lender","a part of what comes with them is taken in","THE LENDER DIES","the home goes on without the dead lender"],"wrong":"the machine reads what is not what it wrote last"},{"name":"what was written into a server's own memory is not sent home","steps":["the page is the home's, or the lender's","the processors stop, to go to a lender","they and the devices stand still","they leave","the processors arrive at the lender","the machine writes","the processors stop, to go home","they leave the lender","the processors arrive at home","the home reads the page from its disk, and tells the lender"],"wrong":"the machine reads what is not what it wrote last"},{"name":"a server is lost, and the machine goes on as if it had come back from it","steps":["the page is the home's, or the lender's","the processors stop, to go to a lender","they and the devices stand still","they leave","the processors arrive at the lender","the machine writes","THE LENDER DIES","the home goes on without the dead lender","the home reads the page from its disk"],"wrong":"the machine reads what is not what it wrote last"},{"name":"a server is lost, and what was here of its memory is not the disk's","steps":["the page is the home's, or the lender's","the home reads the page from its disk, and tells the lender","the machine writes","the home notes down that the page came","the processors stop, to go to a lender","THE LENDER DIES","nothing more comes from the dead lender","the home goes on without the dead lender","a lender comes, with nothing","the home reads the page from its disk, for a lender","the lender is given it for its own","they and the devices stand still","they leave","the processors arrive at the lender"],"wrong":"the machine reads what is not what it wrote last"},{"name":"a server that is lost is not given up before the devices stand still, and one waits for its page","steps":["the page is the home's, or the lender's","a device needs the page","the home asks for the page","the processors stop, to go to a lender","THE LENDER DIES"],"wrong":"from here on the machine never reads the page again"},{"name":"a server that is back is given what the disk had a moment ago","steps":["the page is the home's, or the lender's","THE LENDER DIES","the home goes on without the dead lender","a lender comes, with nothing","the home reads the page from its disk, for a lender","the home reads the page from its disk","the machine writes","the home notes down that the page came","they leave, and the page goes back","the lender is given it for its own","the home asks for the page","the lender hears that, and answers","the page comes home"],"wrong":"the machine reads what is not what it wrote last"}],"first_way":1,"speeds":[{"name":"PostgreSQL, accounts picked at random","unit":"transactions a second","rows":[["One server, with 60 million accounts that fit into it",6430,""],["Two servers, with 197 million accounts, a seventh of them on the second",3270,"two"]]},{"name":"A language model, Qwen3 with 4 billion parameters","unit":"tokens a second","rows":[["One server with room for all of it",6.3,""],["Two servers with 2,000 MiB each",5.2,"two"],["One server of 2,000 MiB that reads it from its disk",0.9,"disk"]]},{"name":"A language model of 59 GiB, gpt-oss-120b","unit":"tokens a second","rows":[["Three servers of 32 GiB",1.0,"two"],["One such server alone, which reads it from its disk",0.5,"disk"]]}]}</script>
+<script>
+{
+const D = JSON.parse(document.getElementById('data').textContent), $ = i => document.getElementById(i), NS = 'http://www.w3.org/2000/svg';
+const INK = '#0d0d0f', FIRE = '#ff4a1f', SOFT = '#62626a', ROOM = '#ececef', RULE = '#dcdce1', DEAD = '#c4c4cb';
+const comma = n => Math.round(n).toLocaleString('en-US'), clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const el = (p, n, a, t) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); if (t != null) e.textContent = t; p.append(e); return e; };
+const make = (tag, text, into) => { const e = document.createElement(tag); if (text != null) e.textContent = text; into?.append(e); return e; };
+// A canvas that is as wide as its place and `tall` high, sharp on every screen.
+function sheet(canvas, tall) {
+  const W = canvas.clientWidth, k = Math.max(1, devicePixelRatio || 1); canvas.style.height = tall + 'px';
+  if (canvas.width !== Math.round(W * k) || canvas.height !== Math.round(tall * k)) { canvas.width = Math.round(W * k); canvas.height = Math.round(tall * k); }
+  const c = canvas.getContext('2d'); c.setTransform(k, 0, 0, k, 0, 0); c.clearRect(0, 0, W, tall); return [c, W, k];
+}
+const along = (points, x) => { if (x <= points[0][0]) return points[0][1]; for (let i = 1; i < points.length; i++) if (x <= points[i][0]) { const a = points[i - 1], b = points[i]; return b[0] === a[0] ? b[1] : a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]); } return points[points.length - 1][1]; };
+
+/* The recording: a square is 128 MiB. */
+const R = D.bank, events = [[R.opened, 'It opens'], [R.full, 'Memory is full'], [R.grown, 'It grows'], [R.all_open, 'Bigger than its server'], [R.uneven, 'Some accounts get busy'], [R.killed, R.off || 'Server 2 dies'], [R.back, 'Server 2 is back'], [R.end, 'The end']].filter(e => e[0] != null);
+const words = [[0, 'PostgreSQL starts, and the bank opens its books'], [R.opened, 'Two clients move money between accounts. One server is enough'], [R.full - 20, 'No memory is left. The machine is given more while it runs'], [R.grown + 5, 'It grows past its server, onto a second one'], [R.all_open, `${Math.round(R.accounts.at(-1)[1] / 1e6)} million accounts. The machine is bigger than its server`], [R.uneven, 'The clients use the newest accounts most. These come home'], [R.killed, R.off ? `${R.off}. The bank goes on` : 'Server 2 is killed. The bank goes on'], [R.back, 'Server 2 is back, and takes its part of the machine again'], ...(R.words || []), [R.end - 30, 'The books balance. Nothing was started again']].filter(w => w[0] != null).sort((a, b) => a[0] - b[0]);
+let now = 0, playing = false, last = 0;
+const row = s => R.rows[clamp(Math.floor(s / R.step), 0, R.rows.length - 1)];
+function draw() {
+  const canvas = $('bank'), small = canvas.clientWidth < 700, W0 = canvas.clientWidth; if (!W0) return;
+  const [has1, has2] = R.servers || [31.4, 7.8], n1 = Math.ceil(has1 * 8), n2 = Math.ceil(has2 * 8), rows1 = small ? 16 : 8, rows = 8, pad = 9, line = 2;
+  const c1 = Math.ceil(n1 / rows1), c2 = Math.ceil(n2 / rows), c3 = 6, frames = pad * 2 + line * 2 - 2;
+  const pitch = small ? (W0 - frames) / c1 : (W0 - 3 * frames - 26 - 40) / (c1 + c2 + c3), gap = pitch > 16 ? 3 : 2, side = pitch - gap;
+  const top = 30, y2 = small ? top + rows1 * pitch + frames + 74 : top, mapTall = small ? y2 + rows * pitch + frames + 34 : top + rows * pitch + frames + 34, chartTop = mapTall + 58, chartTall = small ? 90 : 120, tall = chartTop + chartTall + 2;
+  const [c, W] = sheet(canvas, tall), s = now, dead = s >= R.killed && s < R.back, r = row(s).slice(); if (dead) { r[3] += r[2]; r[2] = 0; } // what a server had when it went is on the home's disk from that moment on
+  c.font = `400 ${small ? 14 : 16}px "Instrument Sans"`; c.textBaseline = 'alphabetic';
+  const text = (t, x, y, color = INK, align = 'left') => { c.fillStyle = color; c.textAlign = align; c.fillText(t, x, y); };
+  const box = (x, y, w, h, color) => { c.fillStyle = color; c.fillRect(x, y, w, h); };
+  const frame = (x, y, cols, rows, n, takes, color, dash) => {
+    const w = cols * pitch + frames, h = rows * pitch + frames; c.strokeStyle = dash ? DEAD : INK; c.lineWidth = line; c.setLineDash(dash ? [6, 6] : []); c.strokeRect(x + 1, y + 1, w - 2, h - 2); c.setLineDash([]);
+    for (let i = 0; i < cols * rows; i++) { const tx = x + line + pad + Math.floor(i / rows) * pitch, ty = y + line + pad + (i % rows) * pitch, full = clamp(takes * 8 - i); if (i < n) box(tx, ty, side, side, ROOM); if (full > 0) { const t = Math.max(1, side * full); box(tx, ty + side - t, side, t, color); } }
+    return w;
+  };
+  const w1 = frame(0, top, c1, rows1, n1, r[1], INK), x3 = small ? 0 : w1 + 26, w3 = c3 * pitch + frames, w2 = c2 * pitch + frames, x2 = W - w2, below = small ? top + rows1 * pitch + frames + 24 : top + rows * pitch + frames + 24, under = y2 + rows * pitch + frames + 24;
+  frame(x3, y2, c3, rows, 0, r[3], FIRE, true); frame(x2, y2, c2, rows, dead ? 0 : n2, r[2], FIRE, dead);
+  text(`Server 1, ${has1} GiB`, 0, top - 11); text('Its disk', x3, y2 - 11, SOFT); text(dead ? (R.off || 'Server 2 is gone') : `Server 2, ${has2} GiB`, x2, y2 - 11, dead ? '#c9310c' : INK);
+  text(`The machine has ${r[1].toFixed(1)} GiB here`, 0, below, SOFT); if (r[3] > 0.05) text(`${r[3].toFixed(1)} GiB`, x3, under, SOFT); if (!dead) text(`${r[2].toFixed(1)} GiB`, x2, under, SOFT);
+  const px = W / R.end, most = Math.max(...R.rows.map(q => q[4])) * 1.05, base = chartTop + chartTall;
+  text('Transactions a second', 0, chartTop - 12, SOFT); if (s >= R.opened) text(comma(r[4]), W, chartTop - 12, INK, 'right');
+  for (const q of R.rows) { if (!q[4]) continue; const h = chartTall * q[4] / most; box(q[0] * px, base - h, R.step * px + .5, h, q[0] > s ? ROOM : q[5] < .5 ? FIRE : INK); }
+  for (const at of [R.grown, R.killed, R.back]) if (at != null) box(at * px - 1, chartTop, 2, chartTall, FIRE);
+}
+function tell() {
+  const s = now, m = Math.floor(s / 60), done = s < R.opened ? 0 : along(R.done, s), accounts = s < R.opened ? s / R.opened * R.accounts[0][1] : along(R.accounts, s), audits = R.audits.filter(a => a[0] <= s).length;
+  const said = words.filter(w => w[0] <= s).pop()[1]; if ($('says').textContent !== said) $('says').textContent = said;
+  $('clock').textContent = `${m}:${String(Math.floor(s % 60)).padStart(2, '0')}`; $('at').value = s; $('at').setAttribute('aria-valuetext', `${m} minutes`);
+  const cells = [[`${Math.round(accounts / 1e6)} million`, 'accounts'], [comma(done), 'transactions'], [audits, audits === 1 ? 'audit, and the books balance' : 'audits, and the books balance'], [R.failed, 'failed transactions'], [0, 'restarts']];
+  cells.forEach(([n, what], i) => { const d = $('tally').children[i] || (() => { const d = make('div', null, $('tally')); make('dt', '', d); make('dd', '', d); return d; })(); d.children[0].textContent = what; d.children[1].textContent = n; });
+  const at = events.reduce((a, e, i) => e[0] <= s ? i : a, -1); [...$('jump').children].forEach((li, i) => li.firstChild.classList.toggle('now', i === at));
+}
+const go = s => { now = clamp(s, 0, R.end); draw(); tell(); };
+// A minute for all of it, and more time for the moments in which something happens.
+const pace = s => events.some(([at]) => at !== R.end && s > at - 14 && s < at + 60) ? R.end / 260 : R.end / 34;
+function run(t) { if (!playing) return; const dt = Math.min(.1, (t - last) / 1000); last = t; go(now + dt * pace(now)); if (now >= R.end) play(false); else requestAnimationFrame(run); }
+function play(on) { if (on === playing) return; playing = on; $('play').textContent = on ? 'Pause' : now >= R.end ? 'Again' : 'Play'; if (on) { if (now >= R.end) now = 0; last = performance.now(); requestAnimationFrame(run); } }
+$('at').max = R.end; $('at').addEventListener('input', e => { play(false); go(+e.target.value); $('play').textContent = 'Play'; }); $('play').addEventListener('click', () => play(!playing));
+for (const [at, name] of events) { const li = make('li', null, $('jump')), b = make('button', name, li); b.type = 'button'; b.addEventListener('click', () => { play(false); go(at + (at === R.end ? 0 : 1)); $('play').textContent = at === R.end ? 'Again' : 'Play'; }); }
+{ // the chart below the squares can be pulled as well
+  const canvas = $('bank'); let pull = false; const to = e => { const b = canvas.getBoundingClientRect(); go((e.clientX - b.left) / b.width * R.end); };
+  canvas.addEventListener('pointerdown', e => { const b = canvas.getBoundingClientRect(); if (e.clientY - b.top < b.height - 140) return; pull = true; play(false); canvas.setPointerCapture(e.pointerId); to(e); }); canvas.addEventListener('pointermove', e => { if (pull) to(e); }); canvas.addEventListener('pointerup', () => { pull = false; }); canvas.style.touchAction = 'pan-y';
+}
+
+/* A few seconds of crossings: two lanes, a block for each stay, a line for each crossing. */
+function close() {
+  const s = $('close'), W = s.clientWidth; if (!W) return; const small = W < 640, x0 = small ? 0 : 96, secs = D.close.secs * (small ? .45 : W < 900 ? .6 : 1), lane = small ? 40 : 64, gap = small ? 54 : 84, y1 = 26, y2 = y1 + lane + gap, H = y2 + lane + 58;
+  s.replaceChildren(); s.setAttribute('height', H); const x = t => x0 + (t - D.close.from) / secs * (W - x0), Y = { 1: y1, 2: y2 }, why = { Page: 'memory', Full: 'memory', Device: 'device', Called: 'packet' }, end = { 1: -1e9, 2: -1e9 }; let before = null;
+  for (const k of D.close.stays.filter(k => k[2] > D.close.from && k[1] < D.close.from + secs)) {
+    const [w, b, e, r] = k, xa = Math.max(x0, x(b)), xb = Math.min(W, x(e));
+    if (before) el(s, 'line', { x1: x(before[2]), y1: before[0] === 1 ? y1 + lane : y2, x2: x(b), y2: w === 1 ? y1 + lane : y2, stroke: INK, 'stroke-width': 1.6 });
+    el(s, 'rect', { x: xa, y: Y[w], width: Math.max(2, xb - xa), height: lane, fill: w === 1 ? INK : FIRE }); before = k;
+    const t = why[r], px = x(e); if (!t || px > W || px - 54 < end[w] + 8 || px - 50 < x0 - (small ? 0 : 40)) continue; end[w] = px; el(s, 'text', { x: px, y: w === 1 ? y1 - 9 : y2 + lane + 20, 'text-anchor': 'end', 'font-size': 14, fill: SOFT }, t);
+  }
+  if (!small) for (const w of [1, 2]) el(s, 'text', { x: 0, y: Y[w] + lane / 2 + 6, 'font-size': 17 }, 'Server ' + w);
+  for (let i = 0; i <= secs + 1e-6; i++) el(s, 'text', { x: x(D.close.from + i), y: H - 4, 'font-size': 14, fill: SOFT, 'text-anchor': !i ? 'start' : x(D.close.from + i) > W - 20 ? 'end' : 'middle' }, i ? `${i} s` : '0');
+}
+
+/* Pages brought for each transaction, as the busy ones come home. */
+function home() {
+  const s = $('home'), W = s.clientWidth, H = D.home; if (!W || !H) return; const small = W < 640, top = 34, h = small ? 200 : 320, px = W / H.end, most = Math.max(...H.rows.map(r => r[1])) * 1.04, y = v => top + h - v / most * h;
+  s.replaceChildren(); s.setAttribute('height', top + h + 34); const wide = H.rows[1][0] - H.rows[0][0];
+  el(s, 'path', { fill: FIRE, d: `M0 ${top + h}` + H.rows.map(r => `V${y(r[1]).toFixed(1)}H${((r[0] + wide) * px).toFixed(1)}`).join('') + `V${top + h}Z` });
+  const first = H.first, lastly = H.last; el(s, 'text', { x: 0, y: y(first) - 12 < 14 ? 14 : y(first) - 12, 'font-size': small ? 16 : 20 }, `${first.toFixed(2)} pages for each transaction`); el(s, 'text', { x: W, y: y(lastly) - 14, 'font-size': small ? 16 : 20, 'text-anchor': 'end' }, lastly.toFixed(2));
+  for (let m = 0; m * 60 <= H.end + 1; m += small ? 5 : 2) el(s, 'text', { x: m * 60 * px, y: top + h + 26, 'font-size': 14, fill: SOFT, 'text-anchor': !m ? 'start' : m * 60 > H.end - 20 ? 'end' : 'middle' }, m ? `${m} min` : 'start');
+}
+
+/* A thousand lost servers, a square for each. */
+const kinds = [['its program was killed', INK], ['it was frozen', '#8a8a93'], ['its cable was pulled', FIRE], ['it was switched off', '#ffb29c']], L = D.lost; let plan = null;
+kinds.forEach(([name, color], i) => { const li = make('li', null, $('lostkeys')), m = make('i', null, li); m.style.background = color; li.append(`${comma(L.each.filter(e => e[0] === i).length)} times ${name}`); });
+function lost(hot = -1) {
+  const canvas = $('lost'), n = L.each.length, W0 = canvas.clientWidth; if (!W0) return; const pitch = W0 < 640 ? 11 : W0 < 1000 ? 16 : 22.5, cols = Math.floor((W0 + 3) / pitch), rows = Math.ceil(n / cols), [c] = sheet(canvas, rows * pitch), side = pitch - (pitch > 14 ? 3 : 2); plan = { pitch, cols };
+  L.each.forEach((e, i) => { c.fillStyle = kinds[e[0]][1]; const x = i % cols * pitch, y = Math.floor(i / cols) * pitch; if (i === hot) c.fillRect(x - 3, y - 3, side + 6, side + 6); else c.fillRect(x, y, side, side); });
+}
+const lostSays = $('losttip').innerHTML;
+$('lost').addEventListener('pointermove', e => { const b = $('lost').getBoundingClientRect(), i = Math.floor((e.clientY - b.top) / plan.pitch) * plan.cols + Math.floor((e.clientX - b.left) / plan.pitch), one = L.each[i]; if (!one) return; lost(i); const [kind, there, after] = one;
+  $('losttip').textContent = `Loss ${comma(i + 1)}: ${kinds[kind][0]}. ` + (there == null ? 'It was back before the machine had missed it.' : `The machine's processors were ${there ? 'there' : 'at home'}, and it went on without that server ${after.toFixed(2)} s later. 0 bytes were wrong.`); });
+$('lost').addEventListener('pointerleave', () => { lost(); $('losttip').innerHTML = lostSays; });
+
+/* The planted mistakes, and the shortest way to each. */
+function way(i) { [...$('ways').children].forEach((li, k) => li.firstChild.setAttribute('aria-pressed', k === i)); const w = D.ways[i], ol = $('steps'); ol.replaceChildren(); for (const step of w.steps) { const li = make('li', /^[A-Z ]+$/.test(step) ? step[0] + step.slice(1).toLowerCase() : step[0].toUpperCase() + step.slice(1), ol); if (/^[A-Z ]+$/.test(step)) li.className = 'dies'; } make('li', w.wrong[0].toUpperCase() + w.wrong.slice(1), ol).className = 'wrong'; }
+D.ways.forEach((w, i) => { const b = make('button', w.name[0].toUpperCase() + w.name.slice(1), make('li', null, $('ways'))); b.type = 'button'; b.addEventListener('click', () => way(i)); }); way(D.first_way || 0);
+
+/* Speeds */
+for (const group of D.speeds) { const into = make('div', null, $('bars')); const h = make('h3', group.name, into); make('span', ` ${group.unit}`, h); const most = Math.max(...group.rows.map(r => r[1])); for (const [name, value, look] of group.rows) { const d = make('div', null, into); d.className = 'bar ' + (look || ''); const p = make('p', null, d); make('span', name, p); make('b', value >= 100 ? comma(value) : value, p); make('i', null, d).style.width = `${100 * value / most}%`; } }
+
+const all = () => { draw(); close(); home(); lost(); }; let wide = 0;
+new ResizeObserver(() => { if (document.body.clientWidth !== wide) { wide = document.body.clientWidth; all(); } }).observe(document.body); document.fonts?.ready.then(all);
+go(still ? R.killed + 30 : 0);
+// It plays by itself once, as soon as it is seen, unless the person wants no motion.
+if (!still) new IntersectionObserver((seen, me) => { if (seen[0].isIntersecting) { me.disconnect(); if (!now) play(true); } }, { threshold: .35 }).observe($('bank'));
+}
+</script>
+</body>
+</html>
