@@ -1,0 +1,68 @@
+1 January 2027, on vxlab, with the code as it is in this repository: sudo ./lose.py --times 1000 --at-once 4 (tests/lose.py).
+Four machines at once, each on two servers that the test makes on one Linux server, and each loses a server 250 times.
+
+Machine 1:
+A machine of 700 MiB on 2 servers, of which one at a time is lost 250 times.
+
+  memory     480 MiB filled, then read back and written anew: 71288 MiB checked
+  disk       1588 MiB written, dropped from memory and read back
+  network    4465 answers of 285228 KiB in all, 0 broken connections
+  crossings  5847, half of them within 4.7 ms
+  most used  540 MiB of server 1, 351 MiB of server 2
+  wrong      0 bytes
+  losses     250: 52 killed, 69 frozen, 60 cut off, 69 switched off
+             134 of them as the machine's processors were there, and 62 so short that nothing had to be given up
+  went on    0.03 s after a killed program at most half of the time, 0.06 s at the latest
+  went on    1.69 s after a silent server at most half of the time, 2.02 s at the latest
+  outside    the slowest answer took 3.4 s
+Machine 2:
+A machine of 700 MiB on 2 servers, of which one at a time is lost 250 times.
+
+  memory     480 MiB filled, then read back and written anew: 79780 MiB checked
+  disk       1708 MiB written, dropped from memory and read back
+  network    4662 answers of 298095 KiB in all, 0 broken connections
+  crossings  4740, half of them within 4.7 ms
+  most used  519 MiB of server 1, 351 MiB of server 2
+  wrong      0 bytes
+  losses     250: 70 killed, 70 frozen, 53 cut off, 57 switched off
+             147 of them as the machine's processors were there, and 51 so short that nothing had to be given up
+  went on    0.03 s after a killed program at most half of the time, 0.05 s at the latest
+  went on    1.75 s after a silent server at most half of the time, 2.03 s at the latest
+  outside    the slowest answer took 4.0 s
+Machine 3:
+A machine of 700 MiB on 2 servers, of which one at a time is lost 250 times.
+
+  memory     480 MiB filled, then read back and written anew: 73630 MiB checked
+  disk       1572 MiB written, dropped from memory and read back
+  network    4355 answers of 278129 KiB in all, 0 broken connections
+  crossings  5687, half of them within 4.7 ms
+  most used  536 MiB of server 1, 348 MiB of server 2
+  wrong      0 bytes
+  losses     250: 55 killed, 66 frozen, 55 cut off, 74 switched off
+             145 of them as the machine's processors were there, and 60 so short that nothing had to be given up
+  went on    0.03 s after a killed program at most half of the time, 0.05 s at the latest
+  went on    1.70 s after a silent server at most half of the time, 2.03 s at the latest
+  outside    the slowest answer took 3.7 s
+Machine 4:
+A machine of 700 MiB on 2 servers, of which one at a time is lost 250 times.
+
+  memory     480 MiB filled, then read back and written anew: 79532 MiB checked
+  disk       1744 MiB written, dropped from memory and read back
+  network    4784 answers of 306045 KiB in all, 0 broken connections
+  crossings  5414, half of them within 4.8 ms
+  most used  539 MiB of server 1, 348 MiB of server 2
+  wrong      0 bytes
+  losses     250: 68 killed, 63 frozen, 67 cut off, 52 switched off
+             139 of them as the machine's processors were there, and 56 so short that nothing had to be given up
+  went on    0.03 s after a killed program at most half of the time, 0.07 s at the latest
+  went on    1.75 s after a silent server at most half of the time, 2.03 s at the latest
+  outside    the slowest answer took 3.8 s
+
+Each loss, in the order in which each machine met it: how the server was lost (k killed, f frozen, c its cable pulled, s switched off), whether
+the machine's processors were there (y, n, or - where the server was back before the machine had missed it), and after how many hundredths of a
+second the machine went on without it. One line for each machine.
+
+kn0 sy195 sy180 fy155 ky3 fy188 sy186 sy188 kn3 sy178 sn154 fy172 c- sy169 sy173 fy190 c- kn4 sn201 fn177 c- fy158 c- ky3 f- fy185 sy64 f- fy193 ky4 sy196 sy121 cn166 fy169 cy185 ky4 fy202 fy173 s- sy53 f- sy191 sn174 f- cy159 sy64 sy189 sy64 cn200 ky2 sy68 s- ky3 cy170 c- cn191 cy154 sy192 f- sy66 c- c- kn4 cy169 ky3 f- f- c- ky5 f- sy199 sn23 sy166 fy171 sn188 ky4 sn177 sy164 cn192 c- c- sy142 kn0 fy169 cn188 fy191 sn159 sn67 sy160 ky2 fy200 f- fy175 fy202 kn1 f- cy163 sy152 sn64 cn166 sy191 f- sy154 cn164 sy153 ky3 c- ky4 c- fy160 c- ky5 ky3 sn157 cy190 ky4 fy158 sn189 f- cy173 c- ky3 fn197 sy154 k- fy184 sy107 fn186 sy145 f- sy122 ky1 ky4 ky2 cn156 cy156 f- fy192 cy185 f- kn5 c- sy182 kn1 sy69 sy196 f- sy63 kn1 sy157 ky4 c- cy155 sy166 kn5 fy160 c- f- ky6 ky4 ky3 fy152 cy162 fy175 fn194 c- s- sy4 kn2 cn154 sn150 f- kn4 kn2 sy145 cn172 f- fy180 cy202 sn123 sy64 ky3 sn162 ky3 ky2 cy166 ky2 sy149 sy63 fn173 cn173 sy68 c- ky4 f- ky4 sy158 sy149 sy170 fn161 c- ky4 cy168 f- c- f- ky5 ky2 f- cy193 fn194 sn193 cy201 f- cy179 ky5 kn3 fy184 c- sy192 c- f- sy125 kn1 kn3 cn167 fy164 f- c- c- f- sy193 f- f- sn190 f- cy184 ky4 cy186 c- fn198 fy162 f- f- kn6 sn64 fy172 cy192 cy178 fy160
+fn164 ky2 cy167 ky2 fy192 f- fy154 cy189 sy105 fy158 cn168 sy163 fy186 cy203 cy200 ky4 ky1 fy200 kn2 fy188 ky2 fy203 f- ky4 ky2 sn171 ky3 sn187 cy168 fy159 ky2 ky2 ky3 ky2 ky2 kn1 sy125 ky2 fy184 ky3 c- ky3 fy171 cy195 ky2 cy165 cy191 sy174 fn195 sy168 cy175 ky3 sy172 kn3 cy160 s- fy167 fn175 f- sy186 kn2 sy179 sy166 sn194 f- ky3 fy181 c- kn4 sy151 c- f- c- c- cy177 c- cn183 fn156 c- kn3 c- fy187 sy203 ky4 c- sy200 c- kn2 cy178 sy66 ky1 sy183 c- f- c- cy175 ky4 kn1 sy154 kn2 sy118 ky3 f- c- sy190 sn66 ky1 kn0 f- ky4 cn169 fn153 sy148 sy147 sy144 fy184 f- ky4 fy175 ky1 sy174 cy182 ky2 kn2 fy160 sn168 fy164 c- sy126 fy197 k- cn158 ky3 sy197 sn194 f- sn104 f- sy159 f- kn4 kn2 ky3 ky2 ky3 ky5 cy157 cn168 c- f- cy197 sy153 ky4 ky3 kn2 kn2 f- f- fy198 sn105 cy182 cy187 cy154 sy161 kn3 fy154 sn195 sy147 fn162 sn66 cn196 f- f- cy174 sy67 cy188 ky3 sy153 fy161 ky2 f- sy176 f- fy199 sy179 sy188 fy178 fy193 fy167 kn2 sn191 sy202 kn2 f- fy165 fy185 ky4 c- f- ky5 ky3 sn165 kn2 fy180 fn166 f- sy158 kn4 f- ky2 kn1 sy194 c- c- f- f- sy26 ky2 cn186 cy192 sy172 fy181 sn177 cn168 sy154 ky2 fn158 sy68 fy190 sy198 sy184 cy167 sn184 cy191 ky4 c- f- c- ky5 sy164 f- ky3 ky3 fy168 c- fy113 fn173 ky4 fy180 f-
+sy166 sn119 s- sy179 kn1 sy194 sn192 fy187 c- sn199 cy170 ky3 c- sy65 cy177 ky2 cn178 ky1 ky3 sn168 kn2 fn185 c- sy172 sn153 sy24 c- f- c- f- c- cy184 f- fy198 fy182 cy165 cy188 kn0 sy196 cy153 c- fy87 ky3 sy66 sy160 ky3 ky4 cy162 ky1 sy163 f- c- fy201 ky3 sy49 sy177 ky2 c- sy155 ky3 ky4 ky3 cn168 f- cy177 fy200 sy114 ky3 f- f- sn155 fn172 cn169 cy191 sy110 f- ky2 ky3 ky3 c- ky4 kn2 c- ky4 ky3 c- sy152 c- kn3 f- fy154 sy194 fy186 s- fy12 sn189 kn2 kn3 sy186 sy158 c- sy12 cy187 kn3 fn167 f- f- cy198 c- ky4 ky4 c- fy157 sy149 sy197 cn158 fy201 sy194 sy155 sy159 cy168 sy24 f- ky2 sy189 kn2 sy158 kn1 c- cy170 sy64 sy199 s- sy189 cy191 fy158 ky5 sy191 f- sy63 fy169 f- sy165 fy162 k- kn2 kn1 kn2 ky3 ky3 f- ky3 fn180 sy153 sn155 ky3 f- f- fy181 sy194 c- sn173 c- cy165 fn177 sy203 f- ky4 sy169 ky2 fy161 f- ky4 sy199 fy155 sy142 fn190 fy158 kn1 c- sn125 sy146 c- sy148 kn1 ky4 sn152 f- sn169 f- fy200 fy200 c- f- f- sy22 sy170 fy172 f- f- ky4 cn196 s- cy172 cy170 c- f- fy170 sy179 sn122 sy180 c- cy163 f- ky4 cy202 fn167 f- fy180 sn20 fy174 cn188 ky2 sy183 sy193 sy164 fy160 sy149 fn167 cy178 f- sy162 sy66 ky3 ky3 c- ky4 fy165 f- fy161 sy188 sn98 sn172 fy177 cy184 sy37 ky3 cy192 cy181 cy175
+s- cn102 cy194 ky2 c- sy200 c- f- c- cn183 f- f- c- f- cy182 kn4 sy170 sn148 cn178 cy196 f- fy155 ky3 fy164 fy160 fy176 fy201 ky4 sy194 fy187 cn160 c- cy200 fn160 fn167 sn104 c- f- sn176 ky2 c- ky4 cn167 ky3 sy69 sy180 f- ky3 ky4 sn174 ky2 cy188 f- sy64 cn191 kn2 f- kn3 sn170 ky4 cy157 sy168 sn157 c- sy177 ky3 cy202 sn121 fy198 f- ky3 cy190 fn167 fy164 ky2 sy196 sy67 c- ky2 fy188 sy148 ky4 sy185 cy190 ky2 kn3 ky4 f- fy172 ky2 kn2 f- sy161 ky2 fy160 sy162 sn147 k- c- cy184 kn3 ky2 fn178 kn3 cy191 f- ky5 sy66 sy195 ky2 c- sy175 c- cy202 ky4 sn149 ky1 ky1 kn2 kn3 ky5 c- c- f- ky5 fy167 ky3 f- c- kn2 cy186 ky2 fy183 ky3 sn69 kn1 kn1 fn159 ky4 cy174 fy156 ky2 sn194 cy190 cn168 cn197 c- f- sy152 ky3 ky2 fy155 f- fy189 f- ky4 cy164 sn172 sy187 cy182 cy186 fy180 ky4 cy163 f- sn193 ky3 fn194 c- f- cn168 f- f- ky5 fn167 c- ky7 kn0 kn2 sy174 sy179 sy149 sy158 ky2 sy193 fy179 c- ky3 cn166 ky2 cy158 f- f- fy169 cy173 c- sy154 ky3 fn194 f- sy150 ky3 kn3 ky2 c- sy162 fy180 ky4 f- fy191 fy170 cn200 sy126 c- cy186 cy175 sy173 sy186 ky3 sn148 cy169 c- cn166 sy155 cy184 f- ky4 cy188 sn154 ky2 sy132 fn189 fy185 fy189 fy164 cn176 c- fn170 c- ky5 c- ky4 c- cy170 ky2 sy160 sy147 fn154 sn154 sy203

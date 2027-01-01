@@ -1,0 +1,61 @@
+1 January 2027, on two boxd machines: vxlab (16 processors, 31.4 GiB) and port-c (2 processors, 7.8 GiB, on another host), which lent
+5888 MiB. virtax 0.1.24 with Portage as it is in this repository. The home waited four seconds for a silent server
+(VIRTAX_PORTAGE_PATIENCE=4). Times are seconds since the program in the machine began.
+
+What was typed outside the machine
+
+    -6.2 s  $ vx machine create dsk_dac5fb2206f40533314d --name bankc --cpus 2 --memory 12288M --most-memory 34304M --command bash --wait -- -c "$(cat bank.sh)" bank 60000000 197000000 180
+   403.2 s  $ vx machine resize mch_b42f72800f31b1cc47fa --memory 34304M
+              The machine mch_b42f72800f31b1cc47fa has 2 processors and 33.5 GiB of memory.
+  2285.5 s  $ boxd machine stop port-c
+  2405.7 s  $ boxd machine start port-c
+
+What the program in the machine said (cluster/bank.sh)
+
+     3 s  PostgreSQL 17.12, 2 processors, 11963 MiB of memory
+   208 s  the bank opens with 60000000 accounts, 9818 MiB in memory
+   215 s  audit 1: the books balance at -8585 after 62 transactions; 60000000 accounts read in 7 s
+   388 s  new accounts are opened, up to 197000000
+   402 s  65000000 accounts, 10689 MiB: no memory is left for more, so new accounts wait
+   404 s  the machine has 14139 MiB of memory now: new accounts are opened again
+   430 s  70000000 accounts, 11518 MiB
+   478 s  80000000 accounts, 13170 MiB
+   531 s  90000000 accounts, 14819 MiB
+   584 s  100000000 accounts, 16464 MiB
+   636 s  110000000 accounts, 18111 MiB
+   684 s  120000000 accounts, 19757 MiB
+   731 s  130000000 accounts, 21404 MiB
+   778 s  140000000 accounts, 23051 MiB
+   830 s  150000000 accounts, 24695 MiB
+   882 s  160000000 accounts, 26343 MiB
+   969 s  170000000 accounts, 27989 MiB
+  1073 s  180000000 accounts, 29632 MiB
+  1191 s  190000000 accounts, 31280 MiB
+  1203 s  191000000 accounts, 31445 MiB: no memory is left for more, so new accounts wait
+  2140 s  audit 2: the books balance at -2549389 after 5146235 transactions; 191000000 accounts read in 305 s
+  2285 s  audit 3: the books balance at -4589185 after 5363091 transactions; 191000000 accounts read in 144 s
+  2487 s  audit 4: the books balance at -3675369 after 5588208 transactions; 191000000 accounts read in 161 s
+  2744 s  all 191000000 accounts are open, 31602 MiB in memory
+  2825 s  audit 5: the books balance at 1929378 after 6043908 transactions; 191000000 accounts read in 183 s
+  2900 s  audit 6: the books balance at 517599 after 6204945 transactions; 191000000 accounts read in 74 s
+  3136 s  the index names each account once and in order
+  3136 s  31609 MiB in memory; 0 pages with a wrong checksum
+  3256 s  Blocks scanned: 4047881, bad checksums: 0
+  3256 s  done: 6204945 transactions of two clients that never lost their connection, 0 failed, 6 audits, 0 of them wrong
+
+New accounts waited from 1203 s on: 197 million had been asked for, and the machine was full at 191 million. The line of
+2744 s came when the bank was told to close.
+
+What the machine monitor on vxlab said (its own clock, UTC; the program began at 14:25:10)
+
+14:25:04.094  a machine that can live on several servers servers=1 mib=12288 most_mib=34304 home_mib=28748 kept=true seals=true
+14:31:54.322  a server lends to the machine at=10.35.215.110:7404 place=2 answers_us=183 away_mib=5888 kept=true
+15:03:20.017  a server that lent to a machine is gone: the machine goes on without it server=2 error="the other server is gone: failed to fill whole buffer" there=false took_ms=57.1758400183171
+15:05:51.664  a server lends to the machine at=10.35.215.110:7404 place=2 answers_us=195 away_mib=5888 kept=true
+15:07:40.022  a server that lent to a machine is gone: the machine goes on without it server=2 error="the other server answers no more" there=false took_ms=39.06093002296984
+15:07:40.199  a server has what lay on the disk of the machine server=2 mib=3786 seconds=108.53373368794564
+15:07:41.328  a server lends to the machine at=10.35.215.110:7404 place=2 answers_us=176 away_mib=5888 kept=true
+15:09:46.270  a server has what lay on the disk of the machine server=2 mib=4262 seconds=124.94155336497352
+15:09:49.126  a server has what lay on the disk of the machine server=2 mib=39 seconds=1.8556905599543825
+
+The loss of 15:07:40 was not planned: the server was silent for more than four seconds while it took its part back.
