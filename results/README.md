@@ -10,6 +10,8 @@ These are the outputs of the runs on 28 and 29 December 2026, as the programs wr
 | [`bank-that-loses-a-server.txt`](bank-that-loses-a-server.txt) | 1 January: a bank that grows from 12 to 33.5 GiB as it runs, and whose second server boxd switches off and on again |
 | [`bank-that-loses-a-server.json`](bank-that-loses-a-server.json) | What the picture at the top of the README and the website's recording are drawn from, in steps of twenty seconds |
 | [`power-cut-in-an-answer.txt`](power-cut-in-an-answer.txt) | 1 January: the model of 30 GiB, and a server that is switched off in the middle of its fifth answer |
+| [`a-run-recorded-as-it-ran.txt`](a-run-recorded-as-it-ran.txt) | 1 January: terminals recorded as they ran. virtax refuses the machine and, one line later, makes it; the model of 30 GiB answers in it at 4.0 to 4.7 tokens a second; the other server's lending program is killed in the middle of an answer |
+| [`real-run/`](real-run) | Those recordings, every byte with its time (`asciinema play real-run/one-line.cast`), and in `made/` the scripts that made them |
 | [`a-thousand-lost-servers.txt`](a-thousand-lost-servers.txt) | 1 January: four machines that lose a server 250 times each, and every single loss |
 | [`vx-session.txt`](vx-session.txt) | What was typed on the two servers and what virtax answered: it refuses the machine, gets the one line, and starts it |
 | [`long-run.txt`](long-run.txt) | The long run on two servers. The program `portage-try` was still called `wide-try` |

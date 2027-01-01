@@ -1,0 +1,62 @@
+1 January 2027, 19:17 to 20:48 UTC, on two boxd machines: vxlab (16 processors, 31.4 GiB) and good-fire (2 processors, 7.8 GiB, on
+another host), which lends 5888 MiB. virtax 0.1.24 with Portage as it is in this repository. Terminals were recorded as they ran,
+every byte with its time, by real-run/made/rec.py. The recordings are asciicasts: `asciinema play real-run/one-line.cast` shows
+one again. The film of the hackathon's form shows three of them and says where it runs them faster.
+
+real-run/one-line.cast, 19:38:01 to 19:39:07. Before it, real-run/made/goc.sh had taken the lending line out of the cluster file
+and had virtax's installer make it so. Then, in the terminal (real-run/made/c.sh):
+
+  $ grep MemTotal /proc/meminfo
+  MemTotal:       32887732 kB
+  $ vx machine create dsk_cf7aafccf0d05c9a735a --name big --cpus 2 --memory 34304M --command sleep --wait -- 600
+  error: no worker has room for the machine
+    why: every worker lacks free memory: server-1 has 30.0 GiB free of 31.4 GiB and the machine needs 33.5 GiB; server-2 has 7.1 GiB free of 7.8 GiB and the machine needs 33.5 GiB
+  $ sed -i '/^name = "server-2"/a lend = { to = "server-1", memory = "5888MiB" }' cluster.toml
+  $ ./virtax-install up cluster.toml            (28 seconds; "Virtax 0.1.24-portage.24 is up!")
+  $ vx machine create dsk_cf7aafccf0d05c9a735a --name big --cpus 2 --memory 34304M --command sleep --wait -- 600
+         Phase: running      Worker: server-1      Memory: 33.5 GiB of at most 33.5 GiB
+  $ vx machine exec mch_0efdb932dcdaa3f71374 -- grep MemTotal /proc/meminfo
+  MemTotal:       34369364 kB
+
+Between the installer and the second create the script waits, without showing it, until virtax's control has heard how much of
+the server's memory is in use; it had, at once. Before each recording the server's file cache was dropped, as before every run
+of a machine that needs all the room there is.
+
+real-run/model-servers.cast and real-run/model-machine.cast, 20:27:55 to 20:47:23 (real-run/made/go2.sh, a2.sh, b2.sh): cluster/model.sh
+with Qwen3-30B-A3B at 8 bits (32,483,931,872 bytes) in a machine of 33.5 GiB with two processors. The three questions are asked
+twice. What the program in the machine said:
+
+     0 s  2 processors, 33563 MiB of memory
+   597 s  30980 MiB loaded
+   619 s  the model is ready, 1797 MiB of memory are left
+   705 s  200 tokens, 2.7 a second
+   759 s  200 tokens, 4.0 a second
+   808 s  200 tokens, 4.3 a second
+   858 s  200 tokens, 4.2 a second
+   904 s  200 tokens, 4.7 a second
+  1037 s  200 tokens, 1.5 a second
+  1141 s  done: the SHA-256 of the model is still the right one
+
+The sixth answer, to "Write a short story about a boat that is carried over land.", was shown token by token as it came. 30 tokens
+into it, the program that lends on good-fire was killed. What was typed, and what the machine monitor on vxlab said (UTC):
+
+20:43:38.604  $ boxd machine exec good-fire -- 'sudo pkill -KILL -x virtax-vmm'
+20:43:39.064  a server that lent to a machine is gone: the machine goes on without it server=2 error="the other server does not answer: Connection reset by peer (os error 104)" there=true took_ms=59.28856006357819
+20:44:07.881  a server lends to the machine at=10.45.136.13:7404 place=2 answers_us=179 away_mib=5888 kept=true
+20:44:32.487  a server has what lay on the disk of the machine server=2 mib=4536 seconds=24.60424743499607
+
+The machine's processors were on good-fire when its program died. Nobody started anything there: virtax's worker starts a new
+lending program when one ends. Until good-fire lent again, 9 tokens came in 28.8 seconds, and 5 more in the 24.6 seconds in which
+it took back what it had had. After that 156 tokens came in 66 seconds.
+
+When each of the 200 tokens of the sixth answer came, in seconds after the command was typed
+
+-9.7 -9.2 -8.9 -8.7 -8.4 -8.2 -7.6 -7.0 -6.6 -6.2 -5.9 -5.5 -5.2 -4.8 -4.6 -4.3 -3.9 -3.5 -3.2 -2.9 -2.6 -2.4 -2.0 -1.7 -1.4 -1.3 -1.0 -0.8 -0.5 -0.3 0.5 4.1 7.9 10.9 14.0 16.8 20.2 23.1 26.6 29.8 35.0 40.6 45.8 50.4 57.0 59.2 60.2 61.6 62.9 64.3 65.0 66.0 66.6 67.1 67.8 68.4 69.1 69.6 70.6 71.4 72.0 72.5 73.0 73.3 73.5 73.9 74.3 74.8 75.3 75.8 76.1 76.5 76.8 77.1 77.4 77.7 78.1 78.4 78.7 78.9 79.4 79.6 79.9 80.3 80.7 81.1 81.6 83.0 83.3 83.6 83.9 84.3 84.6 85.1 85.4 85.8 86.2 86.5 86.9 87.1 87.4 87.7 88.0 88.3 88.6 88.9 89.7 90.2 90.6 90.9 91.3 91.7 92.0 92.3 92.7 92.9 93.3 93.8 94.3 94.7 95.2 95.6 95.8 96.0 96.4 96.8 97.3 97.6 97.9 98.2 98.5 98.7 99.0 99.3 99.6 100.1 100.4 100.7 101.1 101.5 101.8 102.1 102.5 102.8 103.2 103.4 104.3 104.6 105.1 105.3 105.4 105.7 106.1 106.4 106.8 107.0 107.4 107.8 108.2 108.5 108.8 109.2 109.6 109.9 110.1 110.5 110.8 111.1 111.3 111.8 112.1 112.3 112.6 112.9 113.2 113.4 113.7 114.0 114.2 114.5 114.7 114.9 115.3 115.6 115.9 116.2 116.5 116.8 117.0 117.3 117.7 118.0 118.2 118.5 118.7 118.9 119.1 119.4 119.6 119.7
+
+real-run/first-model-servers.cast and real-run/first-model-machine.cast, 19:17:31 to 19:35:51 (real-run/made/go.sh, a.sh, b.sh), are
+a first recording of the same, with the questions asked once and every token of every answer sent to the terminal as it came.
+Its three answers came at 1.8, 2.7 and 1.2 tokens a second; the lending program was killed 31 tokens into the third (19:31:39.350),
+the home went on without it (took_ms=55.7, the processors were at home), the next token came 4.7 seconds after the one before,
+good-fire lent again at 19:32:09.353 and had 4486 MiB back 31.8 seconds later, and the model's SHA-256 was right. That the
+answers were slower there than in the second recording fits with every token being sent over the network, which brings the
+processors home each time; it was not measured apart.
