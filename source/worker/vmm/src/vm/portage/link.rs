@@ -377,6 +377,8 @@ fn ready(stream: TcpStream, patience: Duration) -> io::Result<TcpStream> {
 /// in microseconds. A thread that sleeps is woken a quarter of a millisecond after its packet came, on a virtual server,
 /// and that was most of what a page cost. The next one is seldom further off than this where pages are asked for at all.
 const LOOKS: libc::c_int = 2000;
+/// How many processors a host has to have for the thread that takes the pages in to look, too.
+const SPARE: usize = 4;
 
 /// Has whoever waits on `stream` look for what comes, where the host lets it: it is as quick as it was where not.
 fn looks(stream: &TcpStream) {
@@ -496,8 +498,12 @@ impl Link {
         for stream in self.all() {
             stream?.set_read_timeout(None)?;
         }
-        looks(&super::lock(&self.ask));
+        // Whoever gives pages waits while the processors are elsewhere, and this server's own are idle then. Whoever asks
+        // for pages has the machine's processors beside it: it looks only where the host has some to spare.
         looks(&self.give);
+        if std::thread::available_parallelism().is_ok_and(|has| has.get() >= SPARE) {
+            looks(&super::lock(&self.ask));
+        }
         Ok(())
     }
 
