@@ -85,6 +85,14 @@ h1 mark{display:inline-block;background:var(--fire);color:var(--ink);padding:.06
 .cutplay button:hover{background:var(--fire);color:var(--ink)}
 .shot{display:block;width:100%;height:auto;border:1px solid var(--rule)}
 .shots{max-width:1100px}
+.chapter{padding-top:clamp(110px,14vw,220px)}
+.chapter .of{display:inline-block;background:var(--fire);color:var(--ink);font-weight:500;padding:3px 12px 4px;letter-spacing:-.01em}
+.chapter h2{font-size:clamp(40px,6vw,92px);line-height:.95;letter-spacing:-.048em;padding-top:18px}
+.chapter .big{font-size:clamp(21px,2vw,29px);line-height:1.34;letter-spacing:-.014em;max-width:46ch;padding-top:clamp(18px,2.4vw,34px)}
+.chapter+section{padding-top:clamp(56px,7vw,110px)}
+.asks a{text-decoration:none}
+.asks a:hover{color:var(--deep)}
+.three.asks li{border-color:var(--fire)}
 .fig{padding-top:clamp(30px,4vw,60px)}
 .keys{display:flex;flex-wrap:wrap;gap:6px 26px;list-style:none;padding-bottom:16px}
 .keys li{display:flex;align-items:center;gap:9px}
@@ -207,99 +215,27 @@ The machine mch_b42f72800f31b1cc47fa has 2 processors and 33.5 GiB of memory.
 </section>
 
 <section class="wrap">
+  <h2>The hackathon judges three things</h2>
+  <ul class="three asks">
+    <li><h3><a href="#does">1. What it does with virtax</a></h3><p>virtax itself starts, grows and watches a machine that is bigger than any of its servers. One line in the cluster file turns that on.</p></li>
+    <li><h3><a href="#hard">2. How hard the problem is</a></h3><p>The processors of a running machine change servers many times a second, and it must not notice. Any server but its own may vanish.</p></li>
+    <li><h3><a href="#built">3. How well it is built</a></h3><p>One module with its own tests, a program that walks through every order of events, and thousands of lost servers, some of them in public.</p></li>
+  </ul>
+</section>
+
+<section class="wrap chapter" id="does">
+  <p class="of">1 of 3</p>
+  <h2>What it does with virtax</h2>
+  <p class="big">virtax puts a machine on one server. With Portage a worker lends memory to another, and virtax itself starts, grows and watches a machine that is bigger than either. Nothing else in the cluster changes.</p>
+</section>
+
+<section class="wrap">
   <h2>What virtax gets from it</h2>
   <ul class="three">
     <li><h3>A machine may outgrow its server</h3><p>It starts where it fits. When it needs more, <code>vx machine resize</code> gives it more than its server has. It has the new memory seconds later, and nothing in it is started again.</p></li>
     <li><h3>The servers it borrows from may die</h3><p>Its own server has on its disk what the others hold for it. The machine loses the last moments before the crash and does them again. Nobody outside can tell, because none of it had left the machine.</p></li>
     <li><h3>Its memory sorts itself</h3><p>What it uses all the time comes to the server where it runs. What nobody has looked at for long moves out. It is no longer important which memory was touched first.</p></li>
   </ul>
-</section>
-
-<section>
-  <div class="wrap pair">
-    <h2>The processors go to the memory</h2>
-    <div>
-      <p>All of the machine's processors run on one server at a time. When they need a page that lies elsewhere, it is brought to them. When waiting for pages takes longer than going there, they stop, cross over together and carry on: up to a few dozen times a second. What both servers need lies on both, and only the 64-byte lines that changed go along.</p>
-      <p>The machine's disk and network stay on server 1, so a packet that comes in calls the processors home. To the machine, a crossing is one instruction that took long. Its own kernel does not know.</p>
-    </div>
-  </div>
-  <figure class="wrap fig">
-    <svg id="close" role="img" aria-label="Six seconds in which the processors go to and fro between two servers, 15 times."></svg>
-    <figcaption class="note">Six seconds of a machine that checks its memory, writes to its disk and answers over the network, all at once. A block is a stay on one server and a line is a crossing. The word says what the processors left for.</figcaption>
-  </figure>
-</section>
-
-<section>
-  <div class="wrap pair">
-    <h2>And what they use comes home</h2>
-    <div>
-      <p>Linux does not tell Portage which memory the machine uses. So it empties its own page tables, a piece at a time, and looks later what came back into them. A page of server 2 that is needed again and again then changes places with one of server 1 that nobody needed for long.</p>
-      <p>In the rehearsal for the recording above, the clients at one point began to use the newest accounts far more than the others, and these lay on server 2. In the first twenty seconds server 1 fetched 2.5 pages for each transaction. A minute later it was 0.3, and nobody had told the machine.</p>
-    </div>
-  </div>
-  <figure class="wrap fig">
-    <svg id="home" role="img" aria-label="Pages brought from server 2 for each transaction, falling from 2.5 to 0.3 within a minute and staying low."></svg>
-    <figcaption class="note">Pages that server 1 fetched from server 2 for each transaction, in steps of twenty seconds, from the first step in which it had to fetch for the busy accounts. This is from the rehearsal of 31 December; the recording above had no such part.</figcaption>
-  </figure>
-</section>
-
-<section>
-  <div class="wrap pair">
-    <h2>A server may die at any moment</h2>
-    <div>
-      <p>The processors come home every two seconds at least. What they changed over there is then on server 1's disk, too, and only then does the machine's own disk write and its network send. If server 2 dies while they are there, they go on from where they last left home.</p>
-      <p>To see whether that holds, four machines lost a server 1,000 times at random moments, while they worked on their memory, their disk and their network and checked every byte. 0 bytes were wrong, and 0 connections broke. Where its processors were on the lost server, a machine went on within 0.03 seconds after that server&#x27;s program was killed, half of the time, and within 1.7 seconds after one that only fell silent.</p>
-    </div>
-  </div>
-  <figure class="wrap fig">
-    <ul class="keys" id="lostkeys"></ul>
-    <canvas id="lost" role="img" aria-label="1,000 squares, one for each time that a machine lost a server."></canvas>
-    <figcaption class="note tip" id="losttip">Each square is a lost server, from a run on 1 January with the code as it is. Point at one to see what became of it. <a href="https://github.com/kartikangiras/portage/actions/workflows/proof.yml">GitHub's own servers</a> do the same with every change to the code: 4,250 lost servers in the last run, and no wrong byte.</figcaption>
-  </figure>
-  <figure class="wrap fig">
-    <svg id="after" role="img" aria-label="How long the machines stood still at each loss: most went on within a fifth of a second or after about 1.7 seconds."></svg>
-    <figcaption class="note">How long a machine stood still at each of the losses that it noticed: from the moment the server went to the moment the machine went on without it. A server whose program is killed is missed at once. One that is frozen, cut off or switched off says nothing, and is given up after a second and a half of silence.</figcaption>
-  </figure>
-  <figure class="wrap fig shots">
-    <a href="https://github.com/kartikangiras/portage/actions/runs/53033703771"><img class="shot" src="media/github-run.jpg" width="1264" height="832" loading="lazy" alt="GitHub&#x27;s page of the test run of 31 December: its status is Success, and every job has a green mark: build and test, every order of events, 20 jobs of 250 lost servers, 20 jobs of three servers, and a machine bigger than its server."></a>
-    <figcaption class="note">A screenshot of GitHub's own page for the public test run of 31 December, which anyone can <a href="https://github.com/kartikangiras/portage/actions/runs/53033703771">open</a>. The servers are GitHub's, and each of them is made into two or three for the test.</figcaption>
-  </figure>
-</section>
-
-<section>
-  <div class="wrap pair">
-    <h2>Switched off in the middle of an answer</h2>
-    <div><p>A language model of 30 GiB lay on two boxd machines, since neither can hold it. Eight seconds into an answer, boxd switched the second one off, with 4.3 GiB of the model on it. No token came for 8.6 seconds.</p><p>Then the answer went on. A model reads all of itself for every token, so what the lost server had now came from the disk of server 1 each time, at a tenth of the speed. The server was started again, took its part back, and the answer was finished: 200 tokens of 200, and the file's SHA-256 was right at the end.</p></div>
-  </div>
-  <figure class="wrap fig">
-    <svg id="cut" role="img" aria-label="The 200 tokens of one answer as lines on a time axis. They come quickly for eight seconds, stop for 8.6 seconds when the second server is switched off, come slowly for two minutes, and quickly again once the server is back."></svg>
-    <div class="cutplay"><button id="cutplay" type="button">Play</button><span class="soft" id="cutsays"></span></div>
-    <p class="answer" id="answer"></p>
-    <figcaption class="note">Each line is one token of the answer, at the moment at which the model wrote it. Orange is what it wrote while the server was off. The home waited four seconds for a silent server in this run. From the run of 1 January, which is in the repository's results.</figcaption>
-  </figure>
-</section>
-
-<section>
-  <div class="wrap pair">
-    <h2>Every order in which things can happen</h2>
-    <div>
-      <p>A test meets the orders of events that happen to come up. A second program walks through all of them for one page, on two servers and on three: 34.1 million states. In each it checks that the machine reads what it wrote last, and that it can always go on.</p>
-      <p>Such a walk is worth something only if it can find something. So it is done again with 23 mistakes planted in it, one at a time, and it finds each. Here are the 22 that need only two servers. Choose one to see the shortest way in which it goes wrong. Three of them were real once, until the tests above found them.</p>
-    </div>
-  </div>
-  <div class="wrap walk">
-    <ul class="ways" id="ways" aria-label="Planted mistakes"></ul>
-    <ol class="steps" id="steps" aria-live="polite"></ol>
-  </div>
-</section>
-
-<section>
-  <div class="wrap pair">
-    <h2>How fast it is</h2>
-    <div><p>That depends on what a machine does. A language model reads all of itself for every token. A small one that lies half on each server keeps most of its speed. One of 30 GiB, which no server here can hold, writes 4 to 4.8 tokens a second on two of them.</p><p>A database that picks its accounts at random is the hard case: whatever it needs next may lie on either server. It keeps about half of its speed, and its processors stay on the server that has most of it.</p></div>
-  </div>
-  <div class="wrap bars" id="bars"></div>
-  <div class="wrap"><p class="note">In the orange bars a part of the machine lies on other servers. The database on one server is a smaller one, of 60 million accounts, since the whole one fits no server here. All of it was measured on boxd machines between 28 December and 1 January, and the numbers are in the repository&#x27;s README.</p></div>
 </section>
 
 <section>
@@ -336,11 +272,115 @@ Virtax 0.1.24-two-servers.4 is up!
       Memory: 33.5 GiB of at most 33.5 GiB</pre></div>
 </section>
 
+<section class="wrap chapter" id="hard">
+  <p class="of">2 of 3</p>
+  <h2>How hard the problem is</h2>
+  <p class="big">A machine trusts its hardware completely. One old byte, one lost interrupt or a clock that steps back, and it crashes, or its data is wrong and nothing says so. Here its processors change servers up to a few dozen times a second, and a server may be gone at any moment.</p>
+</section>
+
+<section>
+  <div class="wrap pair">
+    <h2>The processors go to the memory</h2>
+    <div>
+      <p>All of the machine's processors run on one server at a time. When they need a page that lies elsewhere, it is brought to them. When waiting for pages takes longer than going there, they stop, cross over together and carry on: up to a few dozen times a second. What both servers need lies on both, and only the 64-byte lines that changed go along.</p>
+      <p>The machine's disk and network stay on server 1, so a packet that comes in calls the processors home. To the machine, a crossing is one instruction that took long. Its own kernel does not know.</p>
+    </div>
+  </div>
+  <figure class="wrap fig">
+    <svg id="close" role="img" aria-label="Six seconds in which the processors go to and fro between two servers, 15 times."></svg>
+    <figcaption class="note">Six seconds of a machine that checks its memory, writes to its disk and answers over the network, all at once. A block is a stay on one server and a line is a crossing. The word says what the processors left for.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <div class="wrap pair">
+    <h2>And what they use comes home</h2>
+    <div>
+      <p>Linux does not tell Portage which memory the machine uses. So it empties its own page tables, a piece at a time, and looks later what came back into them. A page of server 2 that is needed again and again then changes places with one of server 1 that nobody needed for long.</p>
+      <p>In the rehearsal for the recording above, the clients at one point began to use the newest accounts far more than the others, and these lay on server 2. In the first twenty seconds server 1 fetched 2.5 pages for each transaction. A minute later it was 0.3, and nobody had told the machine.</p>
+    </div>
+  </div>
+  <figure class="wrap fig">
+    <svg id="home" role="img" aria-label="Pages brought from server 2 for each transaction, falling from 2.5 to 0.3 within a minute and staying low."></svg>
+    <figcaption class="note">Pages that server 1 fetched from server 2 for each transaction, in steps of twenty seconds, from the first step in which it had to fetch for the busy accounts. This is from the rehearsal of 31 December; the recording above had no such part.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <div class="wrap pair">
+    <h2>How fast it is</h2>
+    <div><p>That depends on what a machine does. A language model reads all of itself for every token. A small one that lies half on each server keeps most of its speed. One of 30 GiB, which no server here can hold, writes 4 to 4.8 tokens a second on two of them.</p><p>A database that picks its accounts at random is the hard case: whatever it needs next may lie on either server. It keeps about half of its speed, and its processors stay on the server that has most of it.</p></div>
+  </div>
+  <div class="wrap bars" id="bars"></div>
+  <div class="wrap"><p class="note">In the orange bars a part of the machine lies on other servers. The database on one server is a smaller one, of 60 million accounts, since the whole one fits no server here. All of it was measured on boxd machines between 28 December and 1 January, and the numbers are in the repository&#x27;s README.</p></div>
+</section>
+
+<section>
+  <div class="wrap pair">
+    <h2>A server may die at any moment</h2>
+    <div>
+      <p>The processors come home every two seconds at least. What they changed over there is then on server 1's disk, too, and only then does the machine's own disk write and its network send. If server 2 dies while they are there, they go on from where they last left home.</p>
+      <p>Below, that happens to a language model in the middle of an answer.</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap pair">
+    <h2>Switched off in the middle of an answer</h2>
+    <div><p>A language model of 30 GiB lay on two boxd machines, since neither can hold it. Eight seconds into an answer, boxd switched the second one off, with 4.3 GiB of the model on it. No token came for 8.6 seconds.</p><p>Then the answer went on. A model reads all of itself for every token, so what the lost server had now came from the disk of server 1 each time, at a tenth of the speed. The server was started again, took its part back, and the answer was finished: 200 tokens of 200, and the file's SHA-256 was right at the end.</p></div>
+  </div>
+  <figure class="wrap fig">
+    <svg id="cut" role="img" aria-label="The 200 tokens of one answer as lines on a time axis. They come quickly for eight seconds, stop for 8.6 seconds when the second server is switched off, come slowly for two minutes, and quickly again once the server is back."></svg>
+    <div class="cutplay"><button id="cutplay" type="button">Play</button><span class="soft" id="cutsays"></span></div>
+    <p class="answer" id="answer"></p>
+    <figcaption class="note">Each line is one token of the answer, at the moment at which the model wrote it. Orange is what it wrote while the server was off. The home waited four seconds for a silent server in this run. From the run of 1 January, which is in the repository's results.</figcaption>
+  </figure>
+</section>
+
+<section class="wrap chapter" id="built">
+  <p class="of">3 of 3</p>
+  <h2>How well it is built</h2>
+  <p class="big">It is one module of 8,500 lines in virtax's machine monitor, with 2,600 lines of tests of its own. The tests take servers away thousands of times and check every byte, a program walks through every order of events, and all of virtax's own tests still pass.</p>
+</section>
+
+<section>
+  <div class="wrap pair">
+    <h2>It lost a server a thousand times</h2>
+    <div>
+      <p>To see whether that holds, four machines lost a server 1,000 times at random moments, while they worked on their memory, their disk and their network and checked every byte. 0 bytes were wrong, and 0 connections broke. Where its processors were on the lost server, a machine went on within 0.03 seconds after that server&#x27;s program was killed, half of the time, and within 1.7 seconds after one that only fell silent.</p>
+      <p><a href="https://github.com/kartikangiras/portage/actions/workflows/proof.yml">GitHub's own servers</a> do the same in public with every change to the code. In the last run they took a server away 4,250 times and checked 696 GiB, and no byte was wrong.</p>
+    </div>
+  </div>
+  <figure class="wrap fig">
+    <ul class="keys" id="lostkeys"></ul>
+    <canvas id="lost" role="img" aria-label="1,000 squares, one for each time that a machine lost a server."></canvas>
+    <figcaption class="note tip" id="losttip">Each square is a lost server, from a run on 1 January with the code as it is. Point at one to see what became of it.</figcaption>
+  </figure>
+  <figure class="wrap fig">
+    <svg id="after" role="img" aria-label="How long the machines stood still at each loss: most went on within a fifth of a second or after about 1.7 seconds."></svg>
+    <figcaption class="note">How long a machine stood still at each of the losses that it noticed: from the moment the server went to the moment the machine went on without it. A server whose program is killed is missed at once. One that is frozen, cut off or switched off says nothing, and is given up after a second and a half of silence.</figcaption>
+  </figure>
+  </section>
+
+<section>
+  <div class="wrap pair">
+    <h2>Every order in which things can happen</h2>
+    <div>
+      <p>A test meets the orders of events that happen to come up. A second program walks through all of them for one page, on two servers and on three: 34.1 million states. In each it checks that the machine reads what it wrote last, and that it can always go on.</p>
+      <p>Such a walk is worth something only if it can find something. So it is done again with 23 mistakes planted in it, one at a time, and it finds each. Here are the 22 that need only two servers. Choose one to see the shortest way in which it goes wrong. Three of them were real once, until the tests above found them.</p>
+    </div>
+  </div>
+  <div class="wrap walk">
+    <ul class="ways" id="ways" aria-label="Planted mistakes"></ul>
+    <ol class="steps" id="steps" aria-live="polite"></ol>
+  </div>
+</section>
+
 <section class="wrap">
   <h2>What it cannot do yet</h2>
   <ul class="not"><li><h3>Survive the loss of its own server</h3><p>The machine ends with the server that it was started on, as on any virtax server. Those that lend to it may die.</p></li><li><h3>Move, be saved, or shrink</h3><p>A machine that is spread can do none of these. virtax refuses them with a reason, and the machine runs on.</p></li></ul>
 </section>
-
 
 <div class="try" id="try"><div class="wrap pair">
   <h2>Take a server away from it yourself</h2>
