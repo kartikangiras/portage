@@ -8,7 +8,7 @@ In a portage, people carry a boat over land to the next water. Here the processo
 
 It is for the machine that has outgrown its server on a day when no bigger one is free. Here it is a database. PostgreSQL holds 197 million accounts in memory, 31.5 GiB of them, and the larger of the two servers has 31.4 GiB in all. It worked on both for an hour. After every three minutes of transactions an audit read all of the accounts, and the books balanced every time.
 
-| Measured on boxd machines, 28 to 31 December 2026 | |
+| Measured on boxd machines, 28 December 2026 to 1 January 2027 | |
 |---|---|
 | A database of 31.5 GiB on servers of 31.4 and 7.8 GiB | 6,169,068 transactions in an hour, 16 audits of all accounts, **0 wrong** |
 | The same machine without that line in the cluster file | refused by virtax: "no worker has room for the machine" |
@@ -17,6 +17,8 @@ It is for the machine that has outgrown its server on a day when no bigger one i
 | A language model of 30 GiB on servers of 31.4 and 7.8 GiB | **4.0 to 4.8 tokens a second** once it is warm, 2.8 in its first answer |
 | A language model of 59 GiB on three servers of 32 GiB | **1.0 to 1.1 tokens a second** once it is warm, 0.2 to 0.5 on one such server alone, which reads it from its disk |
 | A machine that writes all of its memory and checks every byte | 660 GiB read back in 7 minutes, **0 wrong bytes**, before the home kept a copy ([less now](#what-it-cannot-do-yet)) |
+| A server that boxd switches off in the middle of that model's answer | the answer goes on after 8.6 seconds from the home's disk and is whole, **every token**; the model's SHA-256 is right |
+| A server switched off under a database that grew from 12 to 33.5 GiB as it ran | 6,204,945 transactions of two clients that never lost their connection, 6 audits, one of them begun while the server was off, **0 wrong** |
 | A lending server that is lost at a random moment, 1,000 times | **0 wrong bytes**, 0 broken connections |
 | The same in public, on [GitHub's servers](https://github.com/kartikangiras/portage/actions/workflows/proof.yml), with every change | 4,250 servers lost and 696 GiB checked in the last run, **0 wrong bytes** |
 | Every order in which things can happen to a page, on two servers and on three | 34.1 million states walked through, 23 of 23 planted mistakes found |
@@ -209,6 +211,16 @@ Four tries came before that one, and three things changed. That day the network 
 A token still takes about five crossings, and most of its time goes into the pages of the model's own working memory, which have to come along each time. No boxd machine can hold this model alone, so there is no run on one server with room for it to compare with.
 
 With only one server of 2,000 MiB, that machine is killed. A smaller machine lives there, but it reads the model from its disk again and again and writes 0.9 tokens a second.
+
+### A server that is switched off
+
+Both runs are from 1 January. Server 1 had a third boxd machine beside it, with 2 processors and 8 GB on another host, 0.6 ms away, which lent 5,888 MiB. `boxd machine stop` takes such a machine away within 24 ms, as a power cut would. The home waited four seconds for a silent server here and not 1.5, since boxd's network pauses now and then.
+
+**In the middle of an answer.** The model of 30 GiB was 8 seconds and 21 tokens into its fifth answer when the server went, with 4,439 MiB of the machine on it. No token came for 8.6 seconds: four until the home gave the server up, and the rest until the next token's pages had come from the home's disk. Then the answer went on at 0.3 tokens a second, 32 tokens in 112 seconds. The model reads all of itself for every token, and what had been on the lost server now came from the disk each time. The server was started again 80 seconds after the cut, lent again 36 seconds later, and had 4,261 MiB again after another 26. The rest of the answer came at 1.4 tokens a second and the next answer at 1.8. All 200 tokens of the answer were written, and the model's SHA-256 was right at the end. This pair of servers is slower than the one above: before the cut the answers came at 1.9 to 2.4 tokens a second.
+
+**Under a bank that had outgrown its server.** [`bank.sh`](cluster/bank.sh) opens a bank with 60 million accounts in a machine of 12 GiB, and two clients move money over connections that stay open to the end. At 403 seconds `vx machine resize` made it a machine of 33.5 GiB, which no server there can hold, and new accounts were opened until it was full: 191 million, 31.4 GiB. The clients made about 4,000 transactions a second while the bank fitted into server 1, and 2,700 once it lay on both. Then the other server was switched off with 4,290 MiB of the machine on it. The home gave it up 4.5 seconds later, and the clients went on at about 2,000 a second. An audit of all 191 million accounts began 40 seconds after the cut, ran for most of its 161 seconds without the server, and balanced. Two minutes after the cut the server was started again.
+
+While it took its part back, it was silent for more than four seconds once more, which nobody had planned. The home gave it up a second time, took it back a second later, and it had its 4,262 MiB again after 125 seconds. At the end PostgreSQL had made 6,204,945 transactions for two clients that never lost their connection, none had failed, none of six audits was wrong, and its own check of 4,047,881 blocks found no bad checksum.
 
 ### A machine that checks every byte
 
