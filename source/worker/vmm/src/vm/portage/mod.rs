@@ -94,15 +94,22 @@ pub fn patience() -> Option<std::time::Duration> {
     seconds.map(std::time::Duration::from_secs_f64)
 }
 
-/// Pages on their way between servers pass through this program's own memory, hundreds at a time and on many threads. The C
-/// library keeps for each thread the most that it ever needed at once, and that adds up to hundreds of megabytes that
-/// nothing uses, on a server whose memory is counted. Told so, it gives what is large back to the kernel as soon as it is
-/// free, and has two pools for the rest.
+/// Pages on their way between servers pass through this program's own memory, up to half a megabyte in one piece and on many
+/// threads. The C library keeps for each thread the most that it ever needed at once, and that adds up to hundreds of
+/// megabytes that nothing uses, on a server whose memory is counted: so it has two pools for all the threads. What is as
+/// large as such a piece stays in a pool, though: got from the kernel and given back each time, every piece cost a fault for
+/// each of its pages and stopped all the processors as it went, and a program that works through its memory in rows ran at
+/// less than half its speed. Only what is larger than any piece goes straight back to the kernel.
 pub fn gives_memory_back() {
+    /// More than any piece of pages on their way, in bytes.
+    const LARGE: libc::c_int = 4 << 20;
+    /// A pool gives back what is free at its end beyond so many bytes.
+    const KEPT: libc::c_int = 8 << 20;
     #[cfg(target_env = "gnu")]
     // SAFETY: mallopt only sets parameters of the allocator.
     unsafe {
-        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 << 10);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, LARGE);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, KEPT);
         libc::mallopt(libc::M_ARENA_MAX, 2);
     }
 }
