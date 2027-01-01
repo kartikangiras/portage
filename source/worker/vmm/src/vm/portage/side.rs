@@ -608,7 +608,9 @@ impl Side {
                 let goes = may_go && !new && from != DISK && {
                     let processors = self.processors.vcpus().len();
                     let (each, full) = (self.each(), self.pages.full() == Some(from));
+                    let mostly = self.pages.mostly();
                     let mut hunger = lock(&self.hunger);
+                    hunger.lies(mostly, self.me, run.count());
                     hunger.asks(fault.thread, from, much);
                     hunger.go(
                         began,

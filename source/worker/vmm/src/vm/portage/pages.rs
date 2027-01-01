@@ -1125,6 +1125,14 @@ impl Pages {
         }
     }
 
+    /// The place that has more than half of what the machine has anywhere, if one has.
+    pub fn mostly(&self) -> Option<Place> {
+        let table = lock(&self.table);
+        let has = |place: Place| u64::from(table.held[usize::from(place)]);
+        let most = (HOME..=DISK).max_by_key(|place| has(*place))?;
+        (has(most) * 2 > (HOME..=DISK).map(has).sum()).then_some(most)
+    }
+
     /// The place of whose pages twice as many are here as are kept when the processors next leave.
     pub fn full(&self) -> Option<Place> {
         self.fuller(2.0)

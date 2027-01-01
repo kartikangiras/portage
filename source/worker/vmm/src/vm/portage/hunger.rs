@@ -39,6 +39,15 @@ const EACH_WAITS: f64 = 1.0 / 4.0;
 /// Another server is better when they lose less than so much of the time there, and on the way there and back, that they
 /// waited for here.
 const BETTER: f64 = 3.0 / 4.0;
+/// The machine needs memory all over when more than so much of what it asked for lately was a page or two at a time, of
+/// as many asks as this or so. A database does that between its audits, and a program that works through its memory in rows
+/// does not.
+const FEW: u32 = 2;
+const ALL_OVER: f64 = 0.9;
+const LATELY: f64 = 1024.0;
+/// Then, where less than half of the machine lies and more than half of it on one other server, they bear it when each of
+/// them waits for less than so much of the time.
+const FAR_FROM_MOST: f64 = 1.0 / 8.0;
 
 /// How many pages side by side are one region of the machine's memory. The processors go to one as soon as they need any of
 /// it once it was worth it so often in a row, and they waited for less than so much of the time there.
@@ -109,6 +118,12 @@ pub struct Hunger {
     went: Option<(Place, usize, u32)>,
     /// How often in a row it was worth it to go to each region for all of them.
     known: HashMap<u32, i8>,
+    /// The place that has more than half of the machine's memory, if one has, as of the last ask, and whether that is
+    /// another one than where they are.
+    mostly: Option<Place>,
+    elsewhere: bool,
+    /// What part of the asks lately were for a page or two, and not for a row of them.
+    scattered: f64,
 }
 
 const ALL: usize = 0;
@@ -134,6 +149,7 @@ impl Hunger {
             counted: now,
             doubt: std::mem::take(&mut self.doubt),
             known: std::mem::take(&mut self.known),
+            scattered: self.scattered,
             ..Self::default()
         };
     }
@@ -146,6 +162,21 @@ impl Hunger {
         if let Some(much) = much {
             self.asked.insert(thread, (place, self.asks, much));
         }
+    }
+
+    /// So many `pages` are asked for at once now, as the server `here` does that knows where more than half of the
+    /// machine's memory lies, if anywhere.
+    pub fn lies(&mut self, mostly: Option<Place>, here: Place, pages: u32) {
+        self.mostly = mostly;
+        self.elsewhere = mostly.is_some_and(|most| most != here);
+        let few = f64::from(u8::from(pages <= FEW));
+        self.scattered += (few - self.scattered) / LATELY;
+    }
+
+    /// Whether the machine needs a page here and a page there now, all over its memory, as a database does. Then it finds
+    /// the most where most of its memory lies, whatever it waited for on the last stay, and is better off there.
+    fn all_over(&self) -> bool {
+        self.scattered > ALL_OVER
     }
 
     /// What speaks for going and against it, for the trace.
@@ -181,7 +212,11 @@ impl Hunger {
     /// It waited from `began` to `ended`.
     fn waited(&mut self, thread: i32, began: f64, ended: f64) {
         self.waiting.insert(thread);
-        let bears = ONE_WAITS.max(EACH_WAITS * self.waiting.len() as f64);
+        // Where the least of the machine lies, what needs memory all over it waits the most: they bear little of it.
+        let bears = match self.elsewhere && self.all_over() {
+            true => FAR_FROM_MOST * self.processors,
+            false => ONE_WAITS.max(EACH_WAITS * self.waiting.len() as f64),
+        };
         self.shows(began);
         let (took, since) = (ended - began + BESIDE, ended - self.counted);
         self.over = (self.over - since * bears).max(0.0) + took;
@@ -243,8 +278,11 @@ impl Hunger {
             _ => ([JUST_CAME; 2], IN_VAIN),
         };
         let rested = |why: usize| {
-            let doubted =
-                doubt[why].times > 0 && now - doubt[why].since < cost * vain[why] * times[why];
+            // What needs memory all over the machine does not doubt the way to where most of it lies: whatever a stay
+            // there said, less is missing there.
+            let doubted = doubt[why].times > 0
+                && now - doubt[why].since < cost * vain[why] * times[why]
+                && !(self.all_over() && self.mostly == Some(place));
             now - self.came > cost * stays[why] && !doubted
         };
         let lately = 4 * processors as u64;
@@ -257,6 +295,9 @@ impl Hunger {
         let all = which.len() == processors && self.asked.values().all(there) && longer;
         let region = page / REGION;
         let known = self.known.get(&region).is_some_and(|known| *known >= KNOWN);
+        // What needs memory all over the machine does not leave the server that has most of it for one of its programs
+        // that works through a region: the others find most of their work here, and it waits while they are away.
+        let known = known && !(self.all_over() && self.mostly == Some(here));
         let all = all || known;
         let some = self.over > cost * times[SOME].min(1.0);
         let why = match (all && rested(ALL), some && rested(SOME)) {
@@ -306,6 +347,7 @@ impl Hunger {
                 let well = verdict == Verdict::WorthIt && waited < HAS_ALL;
                 *known = if well { (*known + 1).min(KNOWN) } else { 0 };
             }
+
             let doubt = self.doubt.entry(place).or_default().get_mut(why);
             let Some(Doubt { times, since }) = doubt else {
                 return verdict == Verdict::InVain;
@@ -443,6 +485,45 @@ mod tests {
     }
 
     #[test]
+    fn far_from_most_of_the_machine_they_bear_little_and_go_back_whatever_a_stay_there_said() {
+        let mut hunger = Hunger::default();
+        let goes_with = |hunger: &mut Hunger, mostly: Option<Place>, share: f64| {
+            hunger.scattered = 1.0;
+            hunger.come(1.0, 4, COST);
+            hunger.lies(mostly, AWAY, 1);
+            goes(hunger, share)
+        };
+        // One of four that waits all the time stays where nobody has most of the machine, and where this server has:
+        // the others run. Where another server has most of it, that is more than they bear.
+        assert_eq!(goes_with(&mut hunger, None, 0.45), None);
+        assert_eq!(goes_with(&mut hunger, Some(AWAY), 0.45), None);
+        let after = goes_with(&mut hunger, Some(THERE), 0.75).unwrap();
+        assert!(after < 12.0 * COST, "{after}");
+        // Not for the little that is missing where they have nearly all they need.
+        assert_eq!(goes_with(&mut hunger, Some(THERE), 0.3), None);
+        // It was in vain five times: it is the way to most of the machine all the same.
+        let doubt = Doubt { times: 5, since: 1.0 };
+        hunger.doubt.insert(THERE, [doubt; 2]);
+        assert!(goes_with(&mut hunger, None, 1.0).unwrap() > 20.0 * COST);
+        assert!(goes_with(&mut hunger, Some(THERE), 1.0).unwrap() < 4.0 * COST);
+        // What works through its memory in rows bears what it bears anywhere, and doubts as it does anywhere.
+        hunger.scattered = 0.0;
+        hunger.come(1.0, 4, COST);
+        hunger.lies(Some(THERE), AWAY, 64);
+        assert!(goes(&mut hunger, 1.0).unwrap() > 20.0 * COST);
+        hunger.doubt.clear();
+        hunger.come(1.0, 4, COST);
+        hunger.lies(Some(THERE), AWAY, 64);
+        assert_eq!(goes(&mut hunger, 0.45), None);
+        // What it asks for says which of the two it is: a page or two at a time, nine times of ten.
+        let mut hunger = Hunger::default();
+        (0..5000).for_each(|ask| hunger.lies(None, AWAY, if ask % 2 == 0 { 2 } else { 64 }));
+        assert!(!hunger.all_over());
+        (0..5000).for_each(|ask| hunger.lies(None, AWAY, if ask % 40 == 0 { 64 } else { 2 }));
+        assert!(hunger.all_over());
+    }
+
+    #[test]
     fn processors_go_at_once_to_a_region_where_they_had_all_they_needed() {
         let mut hunger = Hunger::default();
         let page = 5 * REGION + 7;
@@ -468,6 +549,17 @@ mod tests {
         assert!(!goes(&mut hunger, page, 0.5));
         assert!(!learn(&mut hunger, Verdict::Lost(600, 10)));
         assert!(goes(&mut hunger, page, 0.5));
+        // Not from where most of the machine lies, for one of them.
+        let from_most = |hunger: &mut Hunger, mostly: Place, few: bool| {
+            hunger.scattered = f64::from(u8::from(few));
+            hunger.come(1.0, 2, COST);
+            hunger.lies(Some(mostly), AWAY, 64);
+            hunger.go(1.0 + 0.5 * COST, AWAY, (THERE, page), 2, COST, EACH, false)
+        };
+        // What needs memory all over the machine stays there; what works through it in rows goes, as from anywhere.
+        assert!(!from_most(&mut hunger, AWAY, true) && from_most(&mut hunger, THERE, true));
+        assert!(from_most(&mut hunger, AWAY, false) && from_most(&mut hunger, THERE, false));
+        hunger.scattered = 0.0;
         // Not before they are here for a moment, and not to what lies elsewhere.
         assert!(!goes(&mut hunger, page, 0.3));
         assert!(!goes(&mut hunger, page + REGION, 0.5));
