@@ -373,6 +373,26 @@ fn ready(stream: TcpStream, patience: Duration) -> io::Result<TcpStream> {
     Ok(stream)
 }
 
+/// How long whoever waits for pages, or for somebody to ask for some, looks at the network by itself before it sleeps,
+/// in microseconds. A thread that sleeps is woken a quarter of a millisecond after its packet came, on a virtual server,
+/// and that was most of what a page cost. The next one is seldom further off than this where pages are asked for at all.
+const LOOKS: libc::c_int = 2000;
+
+/// Has whoever waits on `stream` look for what comes, where the host lets it: it is as quick as it was where not.
+fn looks(stream: &TcpStream) {
+    let long = LOOKS;
+    // SAFETY: the option reads one int through the pointer, which outlives the call.
+    let _ = unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_BUSY_POLL,
+            (&raw const long).cast(),
+            size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+}
+
 fn connect(at: SocketAddr, key: Key, patience: Duration) -> anyhow::Result<TcpStream> {
     let began = Instant::now();
     loop {
@@ -471,11 +491,13 @@ impl Link {
         ]
     }
 
-    /// From now on each connection waits as long as the machine lives.
+    /// From now on each connection waits as long as the machine lives, and whoever waits for pages looks for them.
     pub fn settle(&self) -> io::Result<()> {
         for stream in self.all() {
             stream?.set_read_timeout(None)?;
         }
+        looks(&super::lock(&self.ask));
+        looks(&self.give);
         Ok(())
     }
 
