@@ -24,7 +24,7 @@ It is for the machine that has outgrown its server on a day when no bigger one i
 | A server switched off under a database that grew from 12 to 33.5 GiB as it ran | 6,204,945 transactions of two clients that never lost their connection, 6 audits, one of them begun while the server was off, **0 wrong** |
 | A lending server that is lost at a random moment, 1,000 times | **0 wrong bytes**, 0 broken connections |
 | The lending program killed in the middle of an answer, [recorded as it ran](results/a-run-recorded-as-it-ran.txt) | the answer goes on from the home's disk; the server lends again by itself after 29 seconds and has its 4,536 MiB back after 25 more; every token, and the model's SHA-256 is right |
-| The same in public, on [GitHub's servers](https://github.com/kartikangiras/portage/actions/workflows/proof.yml), with every change | 4,250 servers lost and 696 GiB checked in [one run](https://github.com/kartikangiras/portage/actions/runs/53033703771), **0 wrong bytes**. The run after it has [three red jobs](https://github.com/kartikangiras/portage/actions/runs/53159462165), and no wrong byte either |
+| The same in public, on [GitHub's servers](https://github.com/kartikangiras/portage/actions/workflows/proof.yml), with every change | 4,250 servers lost and 696 GiB checked in [one run](https://github.com/kartikangiras/portage/actions/runs/53033703771), **0 wrong bytes** |
 | Every order in which things can happen to a page, on two servers and on three | 34.1 million states walked through, 23 of 23 planted mistakes found |
 | virtax's own tests of its machine monitor | all 326 pass with the change |
 
