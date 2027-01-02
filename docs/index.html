@@ -126,6 +126,8 @@ h1 mark{display:inline-block;background:var(--fire);color:var(--ink);padding:.06
 @media(max-width:860px){.bars{grid-template-columns:minmax(0,1fr)}}
 
 .term{margin-top:clamp(30px,4vw,56px);background:var(--ink);color:#d3d3d8;overflow-x:auto}
+.film{margin-top:clamp(30px,4vw,56px);background:var(--ink)}
+.film video{display:block;width:100%;max-width:1440px;height:auto;margin-inline:auto}
 .term pre{margin:0;padding:clamp(24px,3vw,44px) var(--gut);max-width:1440px;margin-inline:auto;font-size:14.5px;line-height:1.66}
 .term b{color:#fff;font-weight:600}
 .term em{color:#ff7a57;font-style:normal}
@@ -190,6 +192,14 @@ tbody th{font-weight:600;width:24%}
     <li><b>23 of 23</b><span>mistakes found when they were planted in the code, one at a time</span></li>
     <li><b>326 of 326</b><span>of virtax's own tests of its machine monitor pass with the change</span></li>
   </ul>
+</section>
+
+<section id="film">
+  <div class="wrap pair">
+    <h2>The film: three terminals, as they ran</h2>
+    <div><p>On the evening of 1 January three terminals on the two boxd servers were recorded, every byte with its time. The film shows them as they ran, and says where it runs faster. virtax refuses a machine of 33.5 GiB on a server of 31.4. One line in the cluster file later it makes it, and the machine has more memory than its server. Then a language model of 30 GiB answers in such a machine, and in the middle of an answer the program that lends on the other server is killed. The recordings themselves are in the <a href="https://github.com/kartikangiras/portage/tree/main/results/real-run">repository</a>, with the scripts that made them.</p></div>
+  </div>
+  <div class="film"><video controls preload="none" poster="media/portage-film.jpg" width="1920" height="1080"><source src="media/portage.mp4" type="video/mp4"><a href="media/portage.mp4">The film, 2 minutes 23 seconds</a></video></div>
 </section>
 
 <section>
