@@ -231,6 +231,17 @@ The machine mch_b42f72800f31b1cc47fa has 2 processors and 33.5 GiB of memory.
   <p class="big">virtax puts a machine on one server. With Portage a worker lends memory to another, and virtax itself starts, grows and watches a machine that is bigger than either. Nothing else in the cluster changes.</p>
 </section>
 
+<section>
+  <div class="wrap pair">
+    <h2>The whole system in one picture</h2>
+    <div><p>Portage is one line in the cluster file, a module in virtax's machine monitor and a part of its worker. The control plane, the storage server, Linux and KVM run as they were released. The picture follows one machine from that line to the loss of a server.</p></div>
+  </div>
+  <figure class="wrap fig">
+    <img src="media/system.gif" width="1920" height="1080" loading="lazy" style="display:block;width:100%;height:auto" alt="The whole system in six steps. vx and the control plane, the cluster file and virtax's installer, and below them two servers with virtax's worker, its machine monitor with the Portage module, Linux and KVM, and memory. One line has server 2 lend 5,888 MiB. vx starts a machine bigger than server 1. Its memory grows on into server 2, and server 1's disk keeps a copy. The processors fetch a page, then cross. A packet calls them home. Server 2 dies, the machine goes on from the copy, and the server is given its part again.">
+    <figcaption class="note">Orange is what Portage adds, black is the machine, and what is drawn in outline is virtax as it was released. The names and the 5,888 MiB are those of the recorded runs.</figcaption>
+  </figure>
+</section>
+
 <section class="wrap">
   <h2>What virtax gets from it</h2>
   <ul class="three">

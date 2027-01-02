@@ -38,6 +38,10 @@ Then come the [results](#results), [how to run it](#run-it-yourself), [what is n
 
 ## How it works
 
+![The whole system in one picture, in six steps. Above, vx and the control plane, and the cluster file with virtax's installer. Below them two servers, each with virtax's worker, its machine monitor with the Portage module in it, Linux and KVM, and memory. One line in the cluster file has server 2 lend 5,888 MiB. vx starts a machine that is bigger than server 1. Its memory fills server 1 and grows on into server 2, and server 1's disk keeps a copy of what lies there. The processors fetch a page from server 2 and then cross to it. A packet comes in and they go home, where disk and network stayed. Server 2 dies, the machine goes on from the copy, and the server is given its part again.](docs/media/system.gif)
+
+<sub>Orange is what Portage adds, black is the machine, and what is drawn in outline is virtax as it was released. The names and the 5,888 MiB are those of the recorded runs.</sub>
+
 ![A drawing. The processors work through memory on server 1. They need memory that lies on server 2, cross to it, and take along only the lines that changed. A packet comes in on server 1, where the network stayed, and they go home.](docs/media/how-it-works.gif)
 
 All of the machine's processors run on one server at a time. The machine starts on one of them, its home, and the others lend it memory. Every 4 KiB page belongs to one of the servers. One that is needed at home again and again becomes the home's, and one that nothing used for long goes away in exchange.
